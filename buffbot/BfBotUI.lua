@@ -1861,9 +1861,37 @@ function BfBot.UI.Close()
     Infinity_PopMenu("BUFFBOT_MAIN")
 end
 
+local function _withMpGuestBatch(fn)
+    if BfBot.Persist and BfBot.Persist._WithMpGuestBatch then
+        return BfBot.Persist._WithMpGuestBatch(fn)
+    end
+    return fn()
+end
+
+local function _notifyMpGuestSummonEdited()
+    if BfBot.Persist and BfBot.Persist.NotifyMpGuestSummonEdited then
+        local sel = BfBot.UI._SelectedSummon()
+        if sel then BfBot.Persist.NotifyMpGuestSummonEdited(sel.identity) end
+    end
+end
+
 function BfBot.UI._OnOpen()
     buffbot_isOpen = true
     BfBot.UI._Layout()
+    if BfBot.Persist and BfBot.Persist.SyncMpGuestRestore then
+        BfBot.Persist.SyncMpGuestRestore()
+    end
+    if BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()
+        and not BfBot.UI._mpGuestInitialSlotChosen then
+        for slot = 0, 5 do
+            local s = EEex_Sprite_GetInPortrait(slot)
+            if s and BfBot.Mp.IsLocallyControlled(s) then
+                BfBot.UI._charSlot = slot
+                break
+            end
+        end
+        BfBot.UI._mpGuestInitialSlotChosen = true
+    end
     -- Summons view: re-sweep the list on every open (summons come and go
     -- between opens; the selection re-establishes identity-stably)
     if BfBot.UI._view == "summons" then
@@ -1885,6 +1913,9 @@ function BfBot.UI._OnClose()
     buffbot_isOpen = false
     BfBot.UI._spellListRefreshPending = nil
     BfBot.UI._SaveLayout()
+    if BfBot.Persist and BfBot.Persist.NotifyMpGuestEdited then
+        BfBot.Persist.NotifyMpGuestEdited(BfBot.UI._GetSelectedSprite())
+    end
 end
 
 -- ============================================================
@@ -2523,6 +2554,7 @@ function BfBot.UI.StepSelectedRepeat(delta)
         local summonEntry = BfBot.UI._SummonSpellEntry(entry.resref, 1)
         if not summonEntry then return end
         summonEntry.rep = rep
+        _notifyMpGuestSummonEdited()
     else
         BfBot.Persist.SetSpellRepeat(
             sprite, BfBot.UI._presetIdx, entry.resref, rep, entry.kind)
@@ -2561,6 +2593,7 @@ function BfBot.UI.ToggleSpell(row)
         local se = BfBot.UI._SummonSpellEntry(entry.resref, 1)
         if not se then return end
         se.on = newState
+        _notifyMpGuestSummonEdited()
     else
         BfBot.Persist.SetSpellEnabled(
             sprite, BfBot.UI._presetIdx, entry.resref, newState, entry.kind)
@@ -2817,7 +2850,10 @@ end
 function BfBot.UI._SetSpellTargetForView(sprite, resref, tgt)
     if BfBot.UI._view == "summons" then
         local se = BfBot.UI._SummonSpellEntry(resref, 1)
-        if se then se.tgt = tgt end
+        if se then
+            se.tgt = tgt
+            _notifyMpGuestSummonEdited()
+        end
         return
     end
     BfBot.Persist.SetSpellTarget(sprite, BfBot.UI._presetIdx, resref, tgt)
@@ -2830,7 +2866,10 @@ function BfBot.UI._SetTgtUnlockForView(sprite, resref, value)
     local normalized = (value == 1) and 1 or 0
     if BfBot.UI._view == "summons" then
         local se = BfBot.UI._SummonSpellEntry(resref, 1)
-        if se then se.tgtUnlock = normalized end
+        if se then
+            se.tgtUnlock = normalized
+            _notifyMpGuestSummonEdited()
+        end
         return
     end
     BfBot.Persist.SetTgtUnlock(sprite, BfBot.UI._presetIdx, resref, normalized)
@@ -3372,15 +3411,20 @@ end
 function BfBot.UI._RenumberPriorities()
     local sprite = BfBot.UI._GetSelectedSprite()
     if not sprite then return end
-    for i, entry in ipairs(buffbot_spellTable) do
-        entry.pri = i
-        if BfBot.UI._view == "summons" then
-            local se = BfBot.UI._SummonSpellEntry(entry.resref, 1)
-            if se then se.pri = i end
-        else
-            BfBot.Persist.SetSpellPriority(sprite, BfBot.UI._presetIdx, entry.resref, i)
+    _withMpGuestBatch(function()
+        for i, entry in ipairs(buffbot_spellTable) do
+            entry.pri = i
+            if BfBot.UI._view == "summons" then
+                local se = BfBot.UI._SummonSpellEntry(entry.resref, 1)
+                if se then se.pri = i end
+            else
+                BfBot.Persist.SetSpellPriority(sprite, BfBot.UI._presetIdx, entry.resref, i)
+            end
         end
-    end
+        if BfBot.UI._view == "summons" then
+            _notifyMpGuestSummonEdited()
+        end
+    end)
 end
 
 --- Return the next row in `direction` (+1 down, -1 up) whose entry is
@@ -3436,18 +3480,20 @@ end
 --- of the reading, and it is why the name reading stays the default.
 --- @return how many entries were written
 function BfBot.UI._RenumberPartyPriorities()
-    local written = 0
-    for index, row in ipairs(buffbot_partyTable or {}) do
-        for _, owner in ipairs(row.owners or {}) do
-            local sprite = EEex_Sprite_GetInPortrait(owner.slot)
-            if sprite then
-                BfBot.Persist.SetSpellPriority(sprite, BfBot.UI._presetIdx,
-                    owner.resref, index)
-                written = written + 1
+    return _withMpGuestBatch(function()
+        local written = 0
+        for index, row in ipairs(buffbot_partyTable or {}) do
+            for _, owner in ipairs(row.owners or {}) do
+                local sprite = EEex_Sprite_GetInPortrait(owner.slot)
+                if sprite then
+                    BfBot.Persist.SetSpellPriority(sprite, BfBot.UI._presetIdx,
+                        owner.resref, index)
+                    written = written + 1
+                end
             end
         end
-    end
-    return written
+        return written
+    end)
 end
 
 --- PURE: can the selected row move by `step`?
@@ -3731,18 +3777,23 @@ function BfBot.UI.ExcludeSelected()
     local sprite = BfBot.UI._GetSelectedSprite()
     if not sprite then return end
 
-    -- Set exclude override
-    BfBot.Persist.SetOverride(sprite, entry.resref, -1)
+    _withMpGuestBatch(function()
+        -- Set exclude override
+        BfBot.Persist.SetOverride(sprite, entry.resref, -1)
 
-    -- Remove from ALL presets
-    local config = BfBot.Persist.GetConfig(sprite)
-    if config and config.presets then
-        for _, preset in pairs(config.presets) do
-            if preset.spells then
-                preset.spells[entry.resref] = nil
+        -- Remove from ALL presets
+        local config = BfBot.Persist.GetConfig(sprite)
+        if config and config.presets then
+            for _, preset in pairs(config.presets) do
+                if preset.spells then
+                    preset.spells[entry.resref] = nil
+                end
             end
         end
-    end
+        if BfBot.Persist and BfBot.Persist.NotifyMpGuestEdited then
+            BfBot.Persist.NotifyMpGuestEdited(sprite)
+        end
+    end)
 
     -- Invalidate caches
     BfBot._cache.class[entry.resref] = nil
@@ -3936,7 +3987,10 @@ function BfBot.UI.SelectVariant(row)
     -- Store the variant (summons view → the stored summon spell entry)
     if BfBot.UI._view == "summons" then
         local se = BfBot.UI._SummonSpellEntry(entry.resref, 1)
-        if se then se.var = vEntry.resref end
+        if se then
+            se.var = vEntry.resref
+            _notifyMpGuestSummonEdited()
+        end
     else
         BfBot.Persist.SetSpellVariant(
             sprite, BfBot.UI._presetIdx, entry.resref, vEntry.resref, entry.kind)
@@ -4030,17 +4084,20 @@ function BfBot.UI.StepPartyRowRepeat(delta)
     local row = BfBot.UI._PartyRow(buffbot_partySelectedRow)
     if not row or #(row.owners or {}) == 0 then return end
     local rep = BfBot.UI._StepSpellRepeat(row.rep or 1, delta)
-    local written, skipped = 0, 0
-    for _, owner in ipairs(row.owners) do
-        local sprite = EEex_Sprite_GetInPortrait(owner.slot)
-        if sprite then
-            BfBot.Persist.SetSpellRepeat(sprite, BfBot.UI._presetIdx,
-                owner.resref, rep, owner.kind)
-            written = written + 1
-        else
-            skipped = skipped + 1
+    local written, skipped = _withMpGuestBatch(function()
+        local w, s = 0, 0
+        for _, owner in ipairs(row.owners) do
+            local sprite = EEex_Sprite_GetInPortrait(owner.slot)
+            if sprite then
+                BfBot.Persist.SetSpellRepeat(sprite, BfBot.UI._presetIdx,
+                    owner.resref, rep, owner.kind)
+                w = w + 1
+            else
+                s = s + 1
+            end
         end
-    end
+        return w, s
+    end)
     -- A character who left between the plan and the click keeps their entry;
     -- saying so beats a row that half changes without a word. Same rule as
     -- clearing a row.
@@ -4089,17 +4146,20 @@ function BfBot.UI._SelectPartyRowVariant(resref)
     BfBot.UI._partyVariantRow = nil
     local row = BfBot.UI._PartyRow(rowNumber)
     if not row then return true end
-    local written = 0
-    for _, owner in ipairs(row.owners or {}) do
-        if owner.kind ~= "itm" then
-            local sprite = EEex_Sprite_GetInPortrait(owner.slot)
-            if sprite then
-                BfBot.Persist.SetSpellVariant(sprite, BfBot.UI._presetIdx,
-                    owner.resref, resref, owner.kind)
-                written = written + 1
+    local written = _withMpGuestBatch(function()
+        local w = 0
+        for _, owner in ipairs(row.owners or {}) do
+            if owner.kind ~= "itm" then
+                local sprite = EEex_Sprite_GetInPortrait(owner.slot)
+                if sprite then
+                    BfBot.Persist.SetSpellVariant(sprite, BfBot.UI._presetIdx,
+                        owner.resref, resref, owner.kind)
+                    w = w + 1
+                end
             end
         end
-    end
+        return w
+    end)
     if written > 0 then BfBot.UI._Refresh() end
     return true
 end
@@ -4585,6 +4645,7 @@ function BfBot.UI.CycleQuickCast()
         if not preset then return end
         preset.qc = ((tonumber(preset.qc) or 0) + 1) % 3
         BfBot.UI._summonQc = preset.qc  -- keep the per-frame cache fresh
+        _notifyMpGuestSummonEdited()
         return
     end
     local sprite = BfBot.UI._GetSelectedSprite()
@@ -4942,8 +5003,10 @@ function BfBot.UI.CycleIncludeClones()
     if not sprite then return end
     local now = BfBot.Persist.GetClonesFor(sprite, BfBot.UI._presetIdx)
     local next_ = (now + 1) % 4
-    BfBot.Persist.SetClonesAll(BfBot.UI._presetIdx, next_)
-    BfBot.UI._ApplyCloneSelection(next_)
+    _withMpGuestBatch(function()
+        BfBot.Persist.SetClonesAll(BfBot.UI._presetIdx, next_)
+        BfBot.UI._ApplyCloneSelection(next_)
+    end)
     BfBot.UI._Refresh()
 end
 
@@ -5362,25 +5425,27 @@ function BfBot.UI.ToggleRecipient(rowNumber, index)
         chip.writeResref)
     local current = existing and existing.tgt or nil
 
-    if chosen then
-        local target = chip.party and nil
-            or BfBot.UI._TargetWithout(current, chip.name)
-        if chip.party or target == nil then
-            -- Nobody left to cast at: switch the entry off rather than write
-            -- an empty target the planner would have to reject.
-            BfBot.Persist.SetSpellEnabled(sprite, preset, chip.writeResref, 0,
-                chip.writeKind)
+    _withMpGuestBatch(function()
+        if chosen then
+            local target = chip.party and nil
+                or BfBot.UI._TargetWithout(current, chip.name)
+            if chip.party or target == nil then
+                -- Nobody left to cast at: switch the entry off rather than write
+                -- an empty target the planner would have to reject.
+                BfBot.Persist.SetSpellEnabled(sprite, preset, chip.writeResref, 0,
+                    chip.writeKind)
+            else
+                BfBot.Persist.SetSpellTarget(sprite, preset, chip.writeResref,
+                    target)
+            end
         else
+            BfBot.Persist.SetSpellEnabled(sprite, preset, chip.writeResref, 1,
+                chip.writeKind)
             BfBot.Persist.SetSpellTarget(sprite, preset, chip.writeResref,
-                target)
+                chip.party and "p"
+                    or BfBot.UI._TargetWith(current, chip.name))
         end
-    else
-        BfBot.Persist.SetSpellEnabled(sprite, preset, chip.writeResref, 1,
-            chip.writeKind)
-        BfBot.Persist.SetSpellTarget(sprite, preset, chip.writeResref,
-            chip.party and "p"
-                or BfBot.UI._TargetWith(current, chip.name))
-    end
+    end)
     BfBot.UI._Refresh()
 end
 
@@ -5407,17 +5472,20 @@ end
 function BfBot.UI.ClearPartyRow(rowNumber)
     local row = BfBot.UI._PartyRow(rowNumber)
     if not row or #(row.owners or {}) == 0 then return end
-    local cleared, skipped = 0, 0
-    for _, owner in ipairs(row.owners) do
-        local sprite = EEex_Sprite_GetInPortrait(owner.slot)
-        if sprite then
-            BfBot.Persist.SetSpellEnabled(sprite, BfBot.UI._presetIdx,
-                owner.resref, 0, owner.kind)
-            cleared = cleared + 1
-        else
-            skipped = skipped + 1
+    local cleared, skipped = _withMpGuestBatch(function()
+        local c, s = 0, 0
+        for _, owner in ipairs(row.owners) do
+            local sprite = EEex_Sprite_GetInPortrait(owner.slot)
+            if sprite then
+                BfBot.Persist.SetSpellEnabled(sprite, BfBot.UI._presetIdx,
+                    owner.resref, 0, owner.kind)
+                c = c + 1
+            else
+                s = s + 1
+            end
         end
-    end
+        return c, s
+    end)
     -- A character who left between the plan and the click keeps their entry;
     -- saying so is better than a row that half clears without a word.
     if skipped > 0 then

@@ -1125,16 +1125,30 @@ def test_release_changelog_records_final_automated_and_live_boundaries():
     flat = " ".join(current_normalized.split())
 
     assert current_release.startswith(
-        "v1.16.2 (2026-11-16) — complete Italian translation"
+        "v1.16.3 (2026-12-09) — multiplayer guests keep their presets across "
+        "save loads"
     )
-    assert "72 updated entries across the 252-entry catalog" in flat
-    assert "no runtime lua, menu, installer or save schema changes" in flat
-    assert "automated: 2,124 offline tests" in flat
-    assert "909 checks passed and none failed" in flat
+    assert "buffbot_mp_guest.lua" in flat
+    assert "protagonist" in flat
+    assert "automated: 2,137 offline tests" in flat
+    assert "917 checks passed and none failed" in flat
+    assert (
+        "two live networked game instances over tcp/directplay were not run"
+        in flat
+    )
+
+    italian_release = " ".join(
+        source.split("\n## v1.16.2 (2026-11-16)", 1)[1]
+        .split("\n## ", 1)[0].casefold().split())
+    assert italian_release.startswith("— complete italian translation")
+    assert "72 updated entries across the 252-entry catalog" in italian_release
+    assert "no runtime lua, menu, installer or save schema changes" in italian_release
+    assert "automated: 2,124 offline tests" in italian_release
+    assert "909 checks passed and none failed" in italian_release
     assert (
         "visual caption fit across alternate resolutions and engines was not "
         "checked in game"
-    ) in flat
+    ) in italian_release
 
     overwrite_release = " ".join(
         source.split("\n## v1.16.1 (2026-11-08)", 1)[1]

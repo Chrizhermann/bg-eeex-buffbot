@@ -158,6 +158,41 @@ function BfBot.Mp._IsMpSession()
     return not (not conn or conn == 0)
 end
 
+--- Read whether this machine is the host of an active multiplayer session.
+-- Returns true (host), false (guest), or nil (single-player / reflection
+-- unavailable). Failing closed to nil ensures broken reflection can never
+-- misclassify SP or the host as a guest.
+local function _readHostFlag()
+    if not BfBot.Mp._IsMpSession() then return nil end
+    local chitin = _getChitin()
+    if not chitin then return nil end
+    local ok, host = pcall(function()
+        return chitin.cNetwork.m_bIsHost
+    end)
+    if not ok or host == nil then
+        if not BfBot.Mp._warnedMpHostReflect then
+            BfBot.Mp._warnedMpHostReflect = true
+            BfBot._Warn("[Mp] host-flag read failed — treating session as non-guest: "
+                .. tostring(host))
+        end
+        return nil
+    end
+    return not (not host or host == 0)
+end
+
+--- True when this machine is hosting an active multiplayer session.
+--- @return boolean
+function BfBot.Mp.IsMpHost()
+    return _readHostFlag() == true
+end
+
+--- True when this machine is a non-host client (guest) in an active
+--- multiplayer session. Single-player and reflection errors return false.
+--- @return boolean
+function BfBot.Mp.IsMpGuest()
+    return _readHostFlag() == false
+end
+
 --- May BuffBot queue casts on `summonEntry`'s summon from THIS machine?
 --- CONSERVATIVE RULE, PENDING A 2-MACHINE PROBE (issue #19 tracks the
 --- host+client verification session; only SP + MP host are probe-verified):

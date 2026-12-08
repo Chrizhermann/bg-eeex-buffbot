@@ -10,6 +10,18 @@ BfBot.Persist = {}
 BfBot.Persist._SCHEMA_VERSION = 10
 BfBot.Persist._KEY = "BB"        -- UDAux storage key
 BfBot.Persist._HANDLER = "BuffBot" -- marshal handler name
+BfBot.Persist._MP_GUEST_FILE = "buffbot_mp_guest.lua"
+BfBot.Persist._MP_GUEST_INI_KEY = "MpGuestStore"
+BfBot.Persist._MP_GUEST_VERSION = 1
+
+BfBot.Persist._mpGuestStore = nil
+BfBot.Persist._mpGuestLoaded = false
+BfBot.Persist._mpGuestSummonIdentities = {}
+BfBot.Persist._inMpGuestSync = false
+BfBot.Persist._mpGuestBatchDepth = 0
+BfBot.Persist._mpGuestBatchDirty = false
+BfBot.Persist._mpGuestBatchHint = nil
+BfBot.Persist._mpGuestWarned = {}
 
 -- An interrupted equipment swap is a save-bound recovery journal, separate
 -- from portable presets. Only these scalar fields may cross the save boundary.
@@ -789,12 +801,675 @@ function BfBot.Persist._Import(sprite, data)
     end
 end
 
---- Register marshal handlers. Call once at load time.
+--- Register marshal handlers and game-destroyed listener. Call once at load time.
 function BfBot.Persist.Init()
     EEex_Sprite_AddMarshalHandlers(BfBot.Persist._HANDLER,
         function(sprite) return BfBot.Persist._Export(sprite) end,
         function(sprite, data) BfBot.Persist._Import(sprite, data) end
     )
+    if not BfBot._persistDestroyedListenerRegistered
+        and type(EEex_GameState_AddDestroyedListener) == "function" then
+        BfBot._persistDestroyedListenerRegistered = true
+        local cb = function()
+            if BfBot.Persist then
+                BfBot.Persist._mpGuestSummonIdentities = {}
+                BfBot.Persist._inMpGuestSync = false
+            end
+            if BfBot.UI then
+                BfBot.UI._mpGuestInitialSlotChosen = nil
+            end
+        end
+        if BfBot._SafeCallback then
+            cb = BfBot._SafeCallback("persist.game_destroyed", cb)
+        end
+        EEex_GameState_AddDestroyedListener(cb)
+    end
+end
+
+-- ============================================================
+-- Multiplayer Guest Client-Side Persistence
+-- ============================================================
+-- In multiplayer, only the host writes BALDUR.gam. Whenever the host saves
+-- (and especially when the host opens BuffBot), host-side marshal records
+-- overwrite the guest's characters on every load game. Because EEex runs an
+-- independent Lua VM on the guest, this store keeps the guest's locally
+-- controlled configs, preset headers, and edited summon presets in memory
+-- plus buffbot_mp_guest.lua (with a hex-encoded baldur.ini fallback when
+-- LuaJIT file I/O is unavailable).
+
+local function _mpGuestWarnOnce(key, msg)
+    BfBot.Persist._mpGuestWarned = BfBot.Persist._mpGuestWarned or {}
+    if BfBot.Persist._mpGuestWarned[key] then return end
+    BfBot.Persist._mpGuestWarned[key] = true
+    if BfBot._Warn then BfBot._Warn(msg) end
+end
+
+local function _HexEncode(str)
+    return (str:gsub(".", function(c)
+        return string.format("%02X", string.byte(c))
+    end))
+end
+
+local function _HexDecode(hex)
+    if type(hex) ~= "string" or hex == "" or (#hex % 2) ~= 0
+        or hex:find("[^0-9A-Fa-f]") then
+        return nil
+    end
+    return (hex:gsub("..", function(cc)
+        return string.char(tonumber(cc, 16))
+    end))
+end
+
+local function _mpChunkDiagnostic(detail)
+    return nil, detail
+end
+
+function BfBot.Persist._ParseMpGuestChunk(content)
+    if type(content) ~= "string" or content == "" then return nil end
+    -- Reject binary Lua bytecode chunks unconditionally.
+    if content:sub(1, 1) == "\27" then
+        return _mpChunkDiagnostic("binary chunk rejected")
+    end
+    local env = { BfBot = {} }
+    local chunk, loadErr
+    if type(setfenv) == "function" and type(loadstring) == "function" then
+        chunk, loadErr = loadstring(content, "mp_guest")
+        if chunk then setfenv(chunk, env) end
+    elseif type(load) == "function" then
+        chunk, loadErr = load(content, "mp_guest", "t", env)
+    else
+        return _mpChunkDiagnostic("no Lua chunk loader available")
+    end
+    if not chunk then
+        return nil, tostring(loadErr)
+    end
+    local ok, execErr = pcall(chunk)
+    if not ok then
+        return nil, tostring(execErr)
+    end
+    if type(env.BfBot._mpGuest) ~= "table" then
+        return _mpChunkDiagnostic("missing BfBot._mpGuest table")
+    end
+    return env.BfBot._mpGuest
+end
+
+function BfBot.Persist._ValidateMpGuestStore(raw)
+    local store = {
+        v = BfBot.Persist._MP_GUEST_VERSION,
+        campaigns = {},
+    }
+    if type(raw) ~= "table" or type(raw.campaigns) ~= "table" then
+        return store
+    end
+    for partyKey, rawCamp in pairs(raw.campaigns) do
+        if type(partyKey) == "string" and partyKey ~= ""
+            and type(rawCamp) == "table" then
+            local camp = {
+                chars = {},
+                presetHeaders = {},
+                summons = {},
+            }
+            if type(rawCamp.presetHeaders) == "table" then
+                for idx, rawH in pairs(rawCamp.presetHeaders) do
+                    if type(idx) == "number" and idx == math.floor(idx)
+                        and idx >= 1 and idx <= BfBot.MAX_PRESETS
+                        and type(rawH) == "table" then
+                        local qc = (type(rawH.qc) == "number"
+                            and rawH.qc >= 0 and rawH.qc <= 2) and rawH.qc or 0
+                        local cln = (rawH.cln == 1 or rawH.cln == 2
+                            or rawH.cln == 3) and rawH.cln or nil
+                        camp.presetHeaders[idx] = {
+                            name = type(rawH.name) == "string"
+                                and rawH.name or _LocalizedIndexedPreset(idx),
+                            cat = type(rawH.cat) == "string"
+                                and rawH.cat or "custom",
+                            qc = qc,
+                            ord = (rawH.ord == 1) and 1 or nil,
+                            cln = cln,
+                        }
+                    end
+                end
+            end
+            if type(rawCamp.ap) == "number"
+                and rawCamp.ap == math.floor(rawCamp.ap)
+                and camp.presetHeaders[rawCamp.ap] ~= nil then
+                camp.ap = rawCamp.ap
+            else
+                for i = 1, BfBot.MAX_PRESETS do
+                    if camp.presetHeaders[i] ~= nil then
+                        camp.ap = i
+                        break
+                    end
+                end
+            end
+            if type(rawCamp.chars) == "table" then
+                for charKey, rawCfg in pairs(rawCamp.chars) do
+                    if type(charKey) == "string" and charKey ~= ""
+                        and type(rawCfg) == "table" then
+                        local cfg = BfBot.Persist._MarshalSafeCopy(rawCfg)
+                        cfg = BfBot.Persist._ValidateConfig(cfg)
+                        if cfg.v < BfBot.Persist._SCHEMA_VERSION then
+                            cfg = BfBot.Persist._MigrateConfig(cfg, cfg.v)
+                        end
+                        cfg.summons = {}
+                        camp.chars[charKey] = cfg
+                    end
+                end
+            end
+            if type(rawCamp.summons) == "table" then
+                local copySummons = BfBot.Persist._MarshalSafeCopy(rawCamp.summons)
+                camp.summons = BfBot.Persist._ValidateSummons(copySummons)
+            end
+            store.campaigns[partyKey] = camp
+        end
+    end
+    return store
+end
+
+function BfBot.Persist._LoadMpGuestStore()
+    if BfBot.Persist._mpGuestLoaded
+        and type(BfBot.Persist._mpGuestStore) == "table" then
+        return BfBot.Persist._mpGuestStore
+    end
+
+    local parsed = nil
+    local fileFound = false
+    if not BfBot._noIO and type(io) == "table" and type(io.open) == "function" then
+        local f = io.open(BfBot.Persist._MP_GUEST_FILE, "r")
+        if f then
+            fileFound = true
+            local content = f:read("*a")
+            f:close()
+            if content and content ~= "" then
+                local data, parseErr = BfBot.Persist._ParseMpGuestChunk(content)
+                if data then
+                    parsed = data
+                else
+                    _mpGuestWarnOnce("parse_file",
+                        "[Persist] Failed to parse " .. BfBot.Persist._MP_GUEST_FILE
+                        .. ": " .. tostring(parseErr))
+                end
+            end
+        end
+    end
+
+    if not parsed and not fileFound
+        and type(Infinity_GetINIString) == "function" then
+        local okIni, hex = pcall(Infinity_GetINIString, "BuffBot",
+            BfBot.Persist._MP_GUEST_INI_KEY, "")
+        if okIni and type(hex) == "string" and hex ~= "" then
+            local decoded = _HexDecode(hex)
+            if decoded then
+                local data, parseErr = BfBot.Persist._ParseMpGuestChunk(decoded)
+                if data then
+                    parsed = data
+                else
+                    _mpGuestWarnOnce("parse_ini",
+                        "[Persist] Failed to parse INI MpGuestStore: "
+                        .. tostring(parseErr))
+                end
+            else
+                _mpGuestWarnOnce("decode_ini",
+                    "[Persist] Failed to decode INI MpGuestStore hex payload")
+            end
+        end
+    end
+
+    local store = BfBot.Persist._ValidateMpGuestStore(parsed)
+    BfBot.Persist._mpGuestStore = store
+    BfBot.Persist._mpGuestLoaded = true
+    return store
+end
+
+function BfBot.Persist._SaveMpGuestStore()
+    local store = BfBot.Persist._mpGuestStore
+    if type(store) ~= "table" then return false end
+    local safe = BfBot.Persist._MarshalSafeCopy(store)
+    local serialized = "BfBot._mpGuest = " .. BfBot.Persist._Serialize(safe) .. "\n"
+
+    if not BfBot._noIO and type(io) == "table" and type(io.open) == "function" then
+        local f, err = io.open(BfBot.Persist._MP_GUEST_FILE, "w")
+        if f then
+            f:write("-- BuffBot multiplayer guest persistence\n")
+            f:write(serialized)
+            f:close()
+            return true
+        end
+        _mpGuestWarnOnce("write_file",
+            "[Persist] Failed to write " .. BfBot.Persist._MP_GUEST_FILE
+            .. " (" .. tostring(err) .. ") — falling back to baldur.ini")
+    end
+
+    local hex = _HexEncode(serialized)
+    if type(Infinity_SetINIString) == "function" then
+        local ok = pcall(Infinity_SetINIString, "BuffBot",
+            BfBot.Persist._MP_GUEST_INI_KEY, hex)
+        if ok then return true end
+    end
+    if type(Infinity_SetINIValue) == "function" then
+        local ok = pcall(Infinity_SetINIValue, "BuffBot",
+            BfBot.Persist._MP_GUEST_INI_KEY, hex)
+        if ok then return true end
+    end
+    _mpGuestWarnOnce("write_ini",
+        "[Persist] Failed to persist MP guest state to baldur.ini")
+    return false
+end
+
+--- Quietly find the seated protagonist (character index 0 in portrait slots 0..5).
+-- Unlike _GetProtagonist(), never logs a warning when sprites are unseated.
+function BfBot.Persist._FindSeatedProtagonist()
+    if type(EEex_Sprite_GetInPortrait) ~= "function"
+        or type(EEex_Sprite_GetCharacterIndex) ~= "function" then
+        return nil
+    end
+    for slot = 0, 5 do
+        local sprite = EEex_Sprite_GetInPortrait(slot)
+        if sprite then
+            local ok, idx = pcall(EEex_Sprite_GetCharacterIndex, sprite)
+            if ok and idx == 0 then
+                return sprite, slot
+            end
+        end
+    end
+    return nil
+end
+
+local function _baseMpCharIdentity(sprite)
+    if not sprite then return nil end
+    local dv = BfBot._GetDeathVar and BfBot._GetDeathVar(sprite) or ""
+    if type(dv) == "string" and dv ~= "" and dv:lower() ~= "none" then
+        return "dv:" .. dv:lower()
+    end
+    local name = BfBot._GetName and BfBot._GetName(sprite) or ""
+    if type(name) == "string" and name ~= "" and name ~= "?" then
+        return "name:" .. name
+    end
+    return nil
+end
+
+function BfBot.Persist._MpPartyKey()
+    local prot = BfBot.Persist._FindSeatedProtagonist()
+    if not prot then return nil end
+    return _baseMpCharIdentity(prot)
+end
+
+function BfBot.Persist._MpCharacterKey(sprite)
+    if not sprite then return nil end
+    if type(EEex_Sprite_GetPortraitIndex) ~= "function"
+        or type(EEex_Sprite_GetCharacterIndex) ~= "function" then
+        return nil
+    end
+    local okP, pIdx = pcall(EEex_Sprite_GetPortraitIndex, sprite)
+    if not okP or type(pIdx) ~= "number" or pIdx < 0 or pIdx > 5 then
+        return nil
+    end
+    local okC, charIdx = pcall(EEex_Sprite_GetCharacterIndex, sprite)
+    if not okC or type(charIdx) ~= "number" or charIdx < 0 or charIdx > 5 then
+        return nil
+    end
+    local base = _baseMpCharIdentity(sprite)
+    if not base then return nil end
+    local dupes = 0
+    for slot = 0, 5 do
+        local other = EEex_Sprite_GetInPortrait(slot)
+        if other and _baseMpCharIdentity(other) == base then
+            dupes = dupes + 1
+        end
+    end
+    if dupes > 1 then
+        return base .. ":idx:" .. tostring(charIdx)
+    end
+    return base
+end
+
+function BfBot.Persist._ExtractMpPresetHeaders(config)
+    if type(config) ~= "table" or type(config.presets) ~= "table" then
+        return nil, nil
+    end
+    local headers = {}
+    local firstIdx = nil
+    for i = 1, BfBot.MAX_PRESETS do
+        local p = config.presets[i]
+        if type(p) == "table" then
+            headers[i] = {
+                name = type(p.name) == "string"
+                    and p.name or _LocalizedIndexedPreset(i),
+                cat = type(p.cat) == "string" and p.cat or "custom",
+                qc = (type(p.qc) == "number" and p.qc >= 0 and p.qc <= 2)
+                    and p.qc or 0,
+                ord = (p.ord == 1) and 1 or nil,
+                cln = (p.cln == 1 or p.cln == 2 or p.cln == 3)
+                    and p.cln or nil,
+            }
+            if not firstIdx then firstIdx = i end
+        end
+    end
+    if not firstIdx then return nil, nil end
+    local ap = (type(config.ap) == "number" and headers[config.ap] ~= nil)
+        and config.ap or firstIdx
+    return headers, ap
+end
+
+function BfBot.Persist._ApplyMpPresetHeaders(config, headers, ap)
+    if type(config) ~= "table" or type(headers) ~= "table"
+        or next(headers) == nil then
+        return false
+    end
+    if type(config.presets) ~= "table" then config.presets = {} end
+    local firstIdx = nil
+    for i = 1, BfBot.MAX_PRESETS do
+        local h = headers[i]
+        if type(h) == "table" then
+            local existing = config.presets[i]
+            if type(existing) == "table" then
+                existing.name = h.name
+                existing.cat = h.cat
+                existing.qc = h.qc
+                existing.ord = h.ord
+                existing.cln = h.cln
+                if type(existing.spells) ~= "table" then
+                    existing.spells = {}
+                end
+            else
+                config.presets[i] = {
+                    name = h.name,
+                    cat = h.cat,
+                    qc = h.qc,
+                    ord = h.ord,
+                    cln = h.cln,
+                    spells = {},
+                }
+            end
+            if not firstIdx then firstIdx = i end
+        else
+            config.presets[i] = nil
+        end
+    end
+    if ap and config.presets[ap] then
+        config.ap = ap
+    elseif not config.presets[config.ap] and firstIdx then
+        config.ap = firstIdx
+    end
+    return true
+end
+
+--- Hydrate a multiplayer guest's saved characters, preset headers, and summon
+--- presets onto the currently loaded party sprites. Safe and idempotent to call
+--- frequently; short-circuits immediately in SP, on MP hosts, or when all
+--- seated sprites already match their expected hydration state.
+function BfBot.Persist.SyncMpGuestRestore()
+    if BfBot.Persist._inMpGuestSync then return false end
+    if not (BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()) then
+        return false
+    end
+    if type(EEex_Sprite_GetInPortrait) ~= "function"
+        or type(EEex_GetUDAux) ~= "function" then
+        return false
+    end
+
+    local prot = BfBot.Persist._FindSeatedProtagonist()
+    if not prot then return false end
+
+    -- Fast O(1) check before loading store or computing keys: if every seated
+    -- sprite already has BBMpGuestHydrated == (local? 2 : 1) and protagonist
+    -- has BBMpGuestSummonsHydrated == 1, nothing changed (e.g. no reload and
+    -- no mid-session Arbitration handover).
+    local needsSync = false
+    local seated = {}
+    for slot = 0, 5 do
+        local sprite = EEex_Sprite_GetInPortrait(slot)
+        if sprite then
+            local okIdx, charIdx = pcall(EEex_Sprite_GetCharacterIndex, sprite)
+            if not okIdx or type(charIdx) ~= "number"
+                or charIdx < 0 or charIdx > 5 then
+                return false  -- party still mid-seat; retry on next tick/call
+            end
+            local okAux, aux = pcall(EEex_GetUDAux, sprite)
+            if not okAux or type(aux) ~= "table" then return false end
+            local isLocal = BfBot.Mp.IsLocallyControlled(sprite) and true or false
+            local wantState = isLocal and 2 or 1
+            if aux.BBMpGuestHydrated ~= wantState then
+                needsSync = true
+            end
+            seated[#seated + 1] = {
+                sprite = sprite,
+                aux = aux,
+                isLocal = isLocal,
+                wantState = wantState,
+            }
+        end
+    end
+    if #seated == 0 then return false end
+
+    local okPAux, protAux = pcall(EEex_GetUDAux, prot)
+    if not okPAux or type(protAux) ~= "table" then return false end
+    if protAux.BBMpGuestSummonsHydrated ~= 1 then
+        needsSync = true
+    end
+    if not needsSync then return false end
+
+    local partyKey = BfBot.Persist._MpPartyKey()
+    if not partyKey then return false end
+
+    BfBot.Persist._inMpGuestSync = true
+    local ok, err = pcall(function()
+        local store = BfBot.Persist._LoadMpGuestStore()
+        local camp = store and store.campaigns and store.campaigns[partyKey]
+
+        for _, member in ipairs(seated) do
+            if member.aux.BBMpGuestHydrated ~= member.wantState then
+                local charKey = BfBot.Persist._MpCharacterKey(member.sprite)
+                if member.wantState == 2 then
+                    local savedCfg = camp and camp.chars and charKey
+                        and camp.chars[charKey]
+                    if type(savedCfg) == "table" then
+                        local restored = BfBot.Persist._MarshalSafeCopy(savedCfg)
+                        restored = BfBot.Persist._ValidateConfig(restored)
+                        if restored.v < BfBot.Persist._SCHEMA_VERSION then
+                            restored = BfBot.Persist._MigrateConfig(
+                                restored, restored.v)
+                        end
+                        restored.summons = {}
+                        member.aux[BfBot.Persist._KEY] = restored
+                        if restored.ovr and BfBot.Class and BfBot.Class.SetOverride then
+                            for resref, val in pairs(restored.ovr) do
+                                if val == 1 then
+                                    BfBot.Class.SetOverride(resref, true)
+                                elseif val == -1 then
+                                    BfBot.Class.SetOverride(resref, false)
+                                end
+                            end
+                        end
+                        if BfBot.Scan and BfBot.Scan.Invalidate then
+                            pcall(BfBot.Scan.Invalidate, member.sprite)
+                        end
+                    elseif camp and type(camp.presetHeaders) == "table"
+                        and next(camp.presetHeaders) ~= nil then
+                        local existing = member.aux[BfBot.Persist._KEY]
+                        if type(existing) == "table" then
+                            BfBot.Persist._ApplyMpPresetHeaders(
+                                existing, camp.presetHeaders, camp.ap)
+                        end
+                    end
+                else
+                    if camp and type(camp.presetHeaders) == "table"
+                        and next(camp.presetHeaders) ~= nil then
+                        local existing = member.aux[BfBot.Persist._KEY]
+                        if type(existing) ~= "table" then
+                            existing = BfBot.Persist.GetDefaultConfig()
+                            member.aux[BfBot.Persist._KEY] = existing
+                        end
+                        BfBot.Persist._ApplyMpPresetHeaders(
+                            existing, camp.presetHeaders, camp.ap)
+                    end
+                end
+                member.aux.BBMpGuestHydrated = member.wantState
+            end
+        end
+
+        if protAux.BBMpGuestSummonsHydrated ~= 1 then
+            if camp and type(camp.summons) == "table"
+                and next(camp.summons) ~= nil then
+                local protCfg = protAux[BfBot.Persist._KEY]
+                if type(protCfg) ~= "table" then
+                    protCfg = BfBot.Persist.GetDefaultConfig()
+                    if type(camp.presetHeaders) == "table"
+                        and next(camp.presetHeaders) ~= nil then
+                        BfBot.Persist._ApplyMpPresetHeaders(
+                            protCfg, camp.presetHeaders, camp.ap)
+                    end
+                    protAux[BfBot.Persist._KEY] = protCfg
+                end
+                if type(protCfg.summons) ~= "table" then
+                    protCfg.summons = {}
+                end
+                local safeSummons = BfBot.Persist._ValidateSummons(
+                    BfBot.Persist._MarshalSafeCopy(camp.summons))
+                for identity, sumData in pairs(safeSummons) do
+                    protCfg.summons[identity] = sumData
+                    BfBot.Persist._mpGuestSummonIdentities[identity] = 1
+                end
+            end
+            protAux.BBMpGuestSummonsHydrated = 1
+        end
+    end)
+    BfBot.Persist._inMpGuestSync = false
+    if not ok then
+        _mpGuestWarnOnce("sync_err",
+            "[Persist] SyncMpGuestRestore failed: " .. tostring(err))
+        return false
+    end
+    return true
+end
+
+function BfBot.Persist.SaveMpGuestParty(hintSprite)
+    BfBot.Persist.SyncMpGuestRestore()
+    if not (BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()) then
+        return false
+    end
+    if BfBot.Persist._mpGuestBatchDepth > 0 then
+        BfBot.Persist._mpGuestBatchDirty = true
+        if hintSprite then BfBot.Persist._mpGuestBatchHint = hintSprite end
+        return true
+    end
+
+    local partyKey = BfBot.Persist._MpPartyKey()
+    if not partyKey then return false end
+
+    local store = BfBot.Persist._LoadMpGuestStore()
+    store.campaigns = store.campaigns or {}
+    local camp = store.campaigns[partyKey]
+    if type(camp) ~= "table" then
+        camp = { chars = {}, presetHeaders = {}, summons = {} }
+        store.campaigns[partyKey] = camp
+    end
+    camp.chars = type(camp.chars) == "table" and camp.chars or {}
+    camp.presetHeaders = type(camp.presetHeaders) == "table" and camp.presetHeaders or {}
+    camp.summons = type(camp.summons) == "table" and camp.summons or {}
+
+    local headerSourceCfg = nil
+    local localCloneIdentities = {}
+    for slot = 0, 5 do
+        local sprite = EEex_Sprite_GetInPortrait(slot)
+        if sprite and BfBot.Mp.IsLocallyControlled(sprite) then
+            local okAux, aux = pcall(EEex_GetUDAux, sprite)
+            -- Hydration-before-save invariant: never overwrite saved guest data
+            -- from an unhydrated sprite.
+            if okAux and type(aux) == "table" and aux.BBMpGuestHydrated == 2 then
+                local cfg = aux[BfBot.Persist._KEY]
+                local charKey = BfBot.Persist._MpCharacterKey(sprite)
+                if type(cfg) == "table" and charKey then
+                    local copy = BfBot.Persist._MarshalSafeCopy(cfg)
+                    copy = BfBot.Persist._ValidateConfig(copy)
+                    copy.summons = {}
+                    camp.chars[charKey] = copy
+                    if not headerSourceCfg or sprite == hintSprite then
+                        headerSourceCfg = copy
+                    end
+                end
+                local name = BfBot._GetName and BfBot._GetName(sprite) or ""
+                if name ~= "" and name ~= "?" then
+                    localCloneIdentities["clone:" .. name] = 1
+                end
+            end
+        end
+    end
+
+    if headerSourceCfg then
+        local headers, ap = BfBot.Persist._ExtractMpPresetHeaders(headerSourceCfg)
+        if headers then
+            camp.presetHeaders = headers
+            camp.ap = ap
+        end
+    end
+
+    local prot = BfBot.Persist._FindSeatedProtagonist()
+    if prot then
+        local okPAux, protAux = pcall(EEex_GetUDAux, prot)
+        local protCfg = okPAux and type(protAux) == "table"
+            and protAux[BfBot.Persist._KEY] or nil
+        if type(protCfg) == "table" and type(protCfg.summons) == "table" then
+            local saveIdentities = {}
+            for id in pairs(BfBot.Persist._mpGuestSummonIdentities or {}) do
+                saveIdentities[id] = 1
+            end
+            for id in pairs(camp.summons) do
+                saveIdentities[id] = 1
+            end
+            for id in pairs(localCloneIdentities) do
+                if protCfg.summons[id] ~= nil then
+                    saveIdentities[id] = 1
+                end
+            end
+            local toValidate = {}
+            for id in pairs(saveIdentities) do
+                local sumData = protCfg.summons[id]
+                if type(sumData) == "table" then
+                    toValidate[id] = BfBot.Persist._MarshalSafeCopy(sumData)
+                end
+            end
+            local clean = BfBot.Persist._ValidateSummons(toValidate)
+            for id in pairs(saveIdentities) do
+                if clean[id] ~= nil then
+                    camp.summons[id] = clean[id]
+                end
+            end
+        end
+    end
+
+    return BfBot.Persist._SaveMpGuestStore()
+end
+
+function BfBot.Persist.NotifyMpGuestEdited(hintSprite)
+    if not (BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()) then
+        return false
+    end
+    return BfBot.Persist.SaveMpGuestParty(hintSprite)
+end
+
+function BfBot.Persist.NotifyMpGuestSummonEdited(identity)
+    if not (BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()) then
+        return false
+    end
+    if type(identity) == "string" and identity ~= "" then
+        BfBot.Persist._mpGuestSummonIdentities[identity] = 1
+    end
+    return BfBot.Persist.SaveMpGuestParty(nil)
+end
+
+function BfBot.Persist._WithMpGuestBatch(fn)
+    BfBot.Persist._mpGuestBatchDepth = BfBot.Persist._mpGuestBatchDepth + 1
+    local ok, r1, r2, r3, r4 = pcall(fn)
+    BfBot.Persist._mpGuestBatchDepth = math.max(0, BfBot.Persist._mpGuestBatchDepth - 1)
+    if BfBot.Persist._mpGuestBatchDepth == 0 and BfBot.Persist._mpGuestBatchDirty then
+        local hint = BfBot.Persist._mpGuestBatchHint
+        BfBot.Persist._mpGuestBatchDirty = false
+        BfBot.Persist._mpGuestBatchHint = nil
+        BfBot.Persist.SaveMpGuestParty(hint)
+    end
+    if not ok then error(r1, 0) end
+    return r1, r2, r3, r4
 end
 
 -- ---- Config access ----
@@ -802,6 +1477,9 @@ end
 --- Get the config for a character sprite. Creates default if none exists.
 function BfBot.Persist.GetConfig(sprite)
     if not sprite then return nil end
+    if not BfBot.Persist._inMpGuestSync then
+        BfBot.Persist.SyncMpGuestRestore()
+    end
     local ok, config = pcall(function()
         return EEex_GetUDAux(sprite)[BfBot.Persist._KEY]
     end)
@@ -848,10 +1526,12 @@ end
 --- Store a config on a character sprite. Validates before storing.
 function BfBot.Persist.SetConfig(sprite, config)
     if not sprite or not config then return end
+    BfBot.Persist.SyncMpGuestRestore()
     config = BfBot.Persist._ValidateConfig(config)
     pcall(function()
         EEex_GetUDAux(sprite)[BfBot.Persist._KEY] = config
     end)
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Get a specific preset for a character.
@@ -874,6 +1554,7 @@ function BfBot.Persist.SetActivePreset(sprite, presetIndex)
     local config = BfBot.Persist.GetConfig(sprite)
     if not config then return end
     config.ap = math.max(1, math.min(BfBot.MAX_PRESETS, presetIndex))
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 -- ---- Spell config accessors ----
@@ -889,6 +1570,7 @@ function BfBot.Persist.SetSpellEnabled(sprite, presetIndex, resref, enabled, kin
         preset.spells[resref] = BfBot.Persist._MakeDefaultEntry(nil, nil, kind)
     end
     preset.spells[resref].on = (enabled == 1) and 1 or 0
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Get the bounded repeat count for a spell (default 1). Repairs malformed
@@ -911,6 +1593,7 @@ function BfBot.Persist.SetSpellRepeat(sprite, presetIndex, resref, value, kind)
         preset.spells[resref] = BfBot.Persist._MakeDefaultEntry(nil, nil, kind)
     end
     preset.spells[resref].rep = BfBot.Persist._NormalizeSpellRepeat(value)
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Set the target for a spell in a preset.
@@ -918,6 +1601,7 @@ function BfBot.Persist.SetSpellTarget(sprite, presetIndex, resref, target)
     local preset = BfBot.Persist.GetPreset(sprite, presetIndex)
     if not preset or not preset.spells[resref] then return end
     preset.spells[resref].tgt = target
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Set the tgtUnlock override for a spell in a preset.
@@ -926,6 +1610,7 @@ function BfBot.Persist.SetTgtUnlock(sprite, presetIndex, resref, value)
     local preset = BfBot.Persist.GetPreset(sprite, presetIndex)
     if not preset or not preset.spells[resref] then return end
     preset.spells[resref].tgtUnlock = (value == 1) and 1 or 0
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Get the tgtUnlock override for a spell in a preset.
@@ -954,6 +1639,7 @@ function BfBot.Persist.SetSpellVariant(sprite, presetIndex, resref, variantResre
         preset.spells[resref] = BfBot.Persist._MakeDefaultEntry(nil, nil, kind)
     end
     preset.spells[resref].var = variantResref  -- string or nil to clear
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Set the priority for a spell in a preset.
@@ -961,6 +1647,7 @@ function BfBot.Persist.SetSpellPriority(sprite, presetIndex, resref, priority)
     local preset = BfBot.Persist.GetPreset(sprite, presetIndex)
     if not preset or not preset.spells[resref] then return end
     preset.spells[resref].pri = priority
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Get the lock state for a spell in a preset (0 = unlocked, 1 = locked).
@@ -980,6 +1667,7 @@ function BfBot.Persist.SetSpellLock(sprite, presetIndex, resref, locked, kind)
         preset.spells[resref] = BfBot.Persist._MakeDefaultEntry(nil, nil, kind)
     end
     preset.spells[resref].lock = (locked == 1) and 1 or 0
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Get the config entry for a spell in a preset.
@@ -1126,6 +1814,7 @@ function BfBot.Persist.PeekSummonPreset(identity, presetIdx)
     if not BfBot.Persist._CheckSummonArgs("PeekSummonPreset", identity, presetIdx) then
         return nil
     end
+    BfBot.Persist.SyncMpGuestRestore()
     local config = BfBot.Persist._GetProtagonistConfig()
     if not config then
         BfBot._Warn("[Persist] PeekSummonPreset: no protagonist config")
@@ -1154,6 +1843,7 @@ function BfBot.Persist.GetSummonPreset(identity, presetIdx, seedCtx)
     if not BfBot.Persist._CheckSummonArgs("GetSummonPreset", identity, presetIdx) then
         return nil
     end
+    BfBot.Persist.SyncMpGuestRestore()
     local config = BfBot.Persist._GetProtagonistConfig()
     if not config then
         BfBot._Warn("[Persist] GetSummonPreset: no protagonist config")
@@ -1174,7 +1864,9 @@ function BfBot.Persist.GetSummonPreset(identity, presetIdx, seedCtx)
         config.summons[identity] = entry
     end
     local preset = entry.presets[presetIdx]
+    local created = false
     if type(preset) ~= "table" then
+        created = true
         if preset ~= nil then
             BfBot._Warn("[Persist] GetSummonPreset: corrupt preset " .. presetIdx
                 .. " for '" .. identity .. "' (" .. type(preset) .. ") recreated")
@@ -1237,6 +1929,9 @@ function BfBot.Persist.GetSummonPreset(identity, presetIdx, seedCtx)
             preset.qc = 0
         end
     end
+    if created and BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest() then
+        BfBot.Persist.NotifyMpGuestSummonEdited(identity)
+    end
     return preset
 end
 
@@ -1255,6 +1950,7 @@ function BfBot.Persist.SetOpt(sprite, key, value)
     if not config or not config.opts then return end
     if type(value) == "boolean" then value = value and 1 or 0 end
     config.opts[key] = value
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 -- ---- Quick Cast (per-preset) ----
@@ -1269,15 +1965,19 @@ function BfBot.Persist.SetQuickCast(sprite, presetIndex, value)
     local preset = BfBot.Persist.GetPreset(sprite, presetIndex)
     if not preset then return end
     preset.qc = math.max(0, math.min(2, value or 0))
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 function BfBot.Persist.SetQuickCastAll(presetIndex, value)
-    for slot = 0, 5 do
-        local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
-            BfBot.Persist.SetQuickCast(sprite, presetIndex, value)
+    BfBot.Persist._WithMpGuestBatch(function()
+        for slot = 0, 5 do
+            local sprite = EEex_Sprite_GetInPortrait(slot)
+            if sprite then
+                BfBot.Persist.SetQuickCast(sprite, presetIndex, value)
+            end
         end
-    end
+        BfBot.Persist.NotifyMpGuestEdited()
+    end)
 end
 
 -- ---- Override accessors ----
@@ -1303,6 +2003,7 @@ function BfBot.Persist.SetOverride(sprite, resref, value)
     else
         BfBot.Class.SetOverride(resref, nil)
     end
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 -- ---- Config export/import ----
@@ -1602,6 +2303,7 @@ function BfBot.Persist.ImportConfig(sprite, filename)
     end
 
     -- Store the imported config
+    BfBot.Persist.SyncMpGuestRestore()
     pcall(function()
         EEex_GetUDAux(sprite)[BfBot.Persist._KEY] = imported
     end)
@@ -1619,6 +2321,7 @@ function BfBot.Persist.ImportConfig(sprite, filename)
 
     -- Invalidate scan cache so UI picks up changes
     pcall(BfBot.Scan.Invalidate, sprite)
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 
     return true, presetCount, totalSkipped
 end
@@ -2071,17 +2774,21 @@ function BfBot.Persist.SetClones(sprite, presetIndex, value)
     local preset = BfBot.Persist.GetPreset(sprite, presetIndex)
     if not preset then return end
     preset.cln = (value == 1 or value == 2 or value == 3) and value or nil
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- The setting belongs to the plan, not to a character, so it is written to
 --- every party member the way the order toggle is.
 function BfBot.Persist.SetClonesAll(presetIndex, value)
-    for slot = 0, 5 do
-        local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
-            BfBot.Persist.SetClones(sprite, presetIndex, value)
+    BfBot.Persist._WithMpGuestBatch(function()
+        for slot = 0, 5 do
+            local sprite = EEex_Sprite_GetInPortrait(slot)
+            if sprite then
+                BfBot.Persist.SetClones(sprite, presetIndex, value)
+            end
         end
-    end
+        BfBot.Persist.NotifyMpGuestEdited()
+    end)
 end
 
 --- The order toggle of one character's preset.
@@ -2097,17 +2804,21 @@ function BfBot.Persist.SetAutoOrder(sprite, presetIndex, value)
     -- keeps the shape it had, and the field only ever appears where the
     -- player switched it on.
     preset.ord = (value == 1) and 1 or nil
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Presets are parallel across the party, so the toggle follows the preset
 --- index for everyone -- the same contract Quick Cast has.
 function BfBot.Persist.SetAutoOrderAll(presetIndex, value)
-    for slot = 0, 5 do
-        local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
-            BfBot.Persist.SetAutoOrder(sprite, presetIndex, value)
+    BfBot.Persist._WithMpGuestBatch(function()
+        for slot = 0, 5 do
+            local sprite = EEex_Sprite_GetInPortrait(slot)
+            if sprite then
+                BfBot.Persist.SetAutoOrder(sprite, presetIndex, value)
+            end
         end
-    end
+        BfBot.Persist.NotifyMpGuestEdited()
+    end)
 end
 
 function BfBot.Persist.BuildQueueForSummon(summonEntry, presetIdx)
@@ -2472,6 +3183,7 @@ function BfBot.Persist.RenamePreset(sprite, presetIndex, newName)
     local preset = BfBot.Persist.GetPreset(sprite, presetIndex)
     if not preset then return end
     preset.name = tostring(newName)
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 end
 
 --- Create a new preset (up to 5). Populates with all buff spells from existing
@@ -2533,6 +3245,7 @@ function BfBot.Persist.CreatePreset(sprite, name)
         qc = 0,
         spells = spells,
     }
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 
     return idx
 end
@@ -2562,6 +3275,7 @@ function BfBot.Persist.DeletePreset(sprite, presetIndex)
             end
         end
     end
+    BfBot.Persist.NotifyMpGuestEdited(sprite)
 
     return 1  -- integer, not boolean
 end
@@ -2573,85 +3287,94 @@ end
 --- Create a new preset for ALL party members at the same index.
 --- Finds the first slot free across all characters. Returns index or nil.
 function BfBot.Persist.CreatePresetAll(name)
-    -- Find first index free across all party members
-    local idx = nil
-    for i = 1, BfBot.MAX_PRESETS do
-        local allFree = true
+    return BfBot.Persist._WithMpGuestBatch(function()
+        -- Find first index free across all party members
+        local idx = nil
+        for i = 1, BfBot.MAX_PRESETS do
+            local allFree = true
+            for slot = 0, 5 do
+                local sprite = EEex_Sprite_GetInPortrait(slot)
+                if sprite then
+                    local config = BfBot.Persist.GetConfig(sprite)
+                    if config and config.presets[i] then
+                        allFree = false
+                        break
+                    end
+                end
+            end
+            if allFree then idx = i; break end
+        end
+        if not idx then return nil end
+
+        -- Create at that index for each party member
         for slot = 0, 5 do
             local sprite = EEex_Sprite_GetInPortrait(slot)
             if sprite then
                 local config = BfBot.Persist.GetConfig(sprite)
-                if config and config.presets[i] then
-                    allFree = false
-                    break
-                end
-            end
-        end
-        if allFree then idx = i; break end
-    end
-    if not idx then return nil end
-
-    -- Create at that index for each party member
-    for slot = 0, 5 do
-        local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
-            local config = BfBot.Persist.GetConfig(sprite)
-            if config then
-                -- Collect union of all spells/items across existing presets
-                local allSpells = {}
-                for _, preset in pairs(config.presets) do
-                    if preset.spells then
-                        for resref, cfg in pairs(preset.spells) do
-                            if not allSpells[resref] then
-                                allSpells[resref] = {
-                                    kind = cfg.kind or "spl",
-                                    tgt = cfg.tgt or "p",
-                                    pri = cfg.pri or 999,
-                                }
+                if config then
+                    -- Collect union of all spells/items across existing presets
+                    local allSpells = {}
+                    for _, preset in pairs(config.presets) do
+                        if preset.spells then
+                            for resref, cfg in pairs(preset.spells) do
+                                if not allSpells[resref] then
+                                    allSpells[resref] = {
+                                        kind = cfg.kind or "spl",
+                                        tgt = cfg.tgt or "p",
+                                        pri = cfg.pri or 999,
+                                    }
+                                end
                             end
                         end
                     end
-                end
-                local spells = {}
-                for resref, info in pairs(allSpells) do
-                    spells[resref] = {
-                        kind = info.kind, on = 0, tgt = info.tgt,
-                        pri = info.pri, rep = 1,
+                    local spells = {}
+                    for resref, info in pairs(allSpells) do
+                        spells[resref] = {
+                            kind = info.kind, on = 0, tgt = info.tgt,
+                            pri = info.pri, rep = 1,
+                        }
+                    end
+                    config.presets[idx] = {
+                        name = name or _LocalizedIndexedPreset(idx),
+                        cat = "custom",
+                        qc = 0,
+                        spells = spells,
                     }
                 end
-                config.presets[idx] = {
-                    name = name or _LocalizedIndexedPreset(idx),
-                    cat = "custom",
-                    qc = 0,
-                    spells = spells,
-                }
             end
         end
-    end
-    return idx
+        BfBot.Persist.NotifyMpGuestEdited()
+        return idx
+    end)
 end
 
 --- Delete a preset for ALL party members. Returns 1 if any were deleted.
 function BfBot.Persist.DeletePresetAll(presetIndex)
-    local anyDeleted = nil
-    for slot = 0, 5 do
-        local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
-            local result = BfBot.Persist.DeletePreset(sprite, presetIndex)
-            if result then anyDeleted = 1 end
+    return BfBot.Persist._WithMpGuestBatch(function()
+        local anyDeleted = nil
+        for slot = 0, 5 do
+            local sprite = EEex_Sprite_GetInPortrait(slot)
+            if sprite then
+                local result = BfBot.Persist.DeletePreset(sprite, presetIndex)
+                if result then anyDeleted = 1 end
+            end
         end
-    end
-    return anyDeleted
+        if anyDeleted then BfBot.Persist.NotifyMpGuestEdited() end
+        return anyDeleted
+    end)
 end
 
 --- Rename a preset for ALL party members.
 function BfBot.Persist.RenamePresetAll(presetIndex, newName)
-    for slot = 0, 5 do
-        local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
-            BfBot.Persist.RenamePreset(sprite, presetIndex, newName)
+    BfBot.Persist._WithMpGuestBatch(function()
+        for slot = 0, 5 do
+            local sprite = EEex_Sprite_GetInPortrait(slot)
+            if sprite then
+                BfBot.Persist.RenamePreset(sprite, presetIndex, newName)
+            end
         end
-    end
+        BfBot.Persist.NotifyMpGuestEdited()
+    end)
 end
 
 --- Build an execution queue for a single character's preset.

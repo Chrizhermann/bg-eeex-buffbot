@@ -927,6 +927,41 @@ def test_run_all_of_the_real_phases_leaves_the_players_state(world: LuaRuntime) 
     assert "BuffBot Test Suite" in log
 
 
+def test_run_all_restores_active_mp_guest_state(world: LuaRuntime) -> None:
+    guest_file = Path(str(world.globals().T_ROOT)) / "buffbot_mp_guest.lua"
+    original_bytes = b"-- original guest store\nBfBot._mpGuest = { v = 1, campaigns = {} }\n"
+    guest_file.write_bytes(original_bytes)
+    world.execute(
+        """
+        T_IniSection("BuffBot").MpGuestStore = "4266426F74"
+        BfBot.Mp.IsMpGuest = function() return true end
+        BfBot.Mp.IsLocallyControlled = function(s)
+            return s and EEex_Sprite_GetPortraitIndex(s) == 1
+        end
+        EEex_GetUDAux(T_Party[1]).BBMpGuestHydrated = 2
+        EEex_GetUDAux(T_Party[0]).BBMpGuestSummonsHydrated = 1
+        BfBot.Persist._mpGuestStore = { v = 1, campaigns = { sentinel = { chars = {} } } }
+        BfBot.Persist._mpGuestLoaded = true
+        BfBot.Persist._mpGuestSummonIdentities = { ["clone:Jaheira"] = 1 }
+        BfBot.Test.CheckFields = function() return true end
+        """
+    )
+    player = Player(world)
+
+    world.globals().BfBot.Test.RunAll()
+
+    text = output(world)
+    assert "CRITICAL" not in text
+    assert " raised: " not in text
+    player.assert_untouched()
+    assert guest_file.read_bytes() == original_bytes
+    assert world.eval("T_IniSection('BuffBot').MpGuestStore") == "4266426F74"
+    assert world.eval("BfBot.Persist._mpGuestStore.campaigns.sentinel ~= nil") is True
+    assert world.eval("BfBot.Persist._mpGuestSummonIdentities['clone:Jaheira']") == 1
+    assert world.eval("EEex_GetUDAux(T_Party[1]).BBMpGuestHydrated") == 2
+    assert world.eval("EEex_GetUDAux(T_Party[0]).BBMpGuestSummonsHydrated") == 1
+
+
 def test_run_all_restores_what_an_unguarded_phase_wrote(world: LuaRuntime) -> None:
     stub_phases(world, {"NameStrip": "return T_Vandal()"})
     player = Player(world)
@@ -1033,7 +1068,8 @@ def test_run_all_runs_inside_the_player_state_guard() -> None:
 WRITERS = re.compile(
     r"BfBot\.Persist\.(?:Set\w+|ImportConfig|ExportConfig|_Import|CreatePreset"
     r"|DeletePreset|RenamePreset|GetConfig|GetSummonPreset|GetPreset"
-    r"|GetActivePreset)\b"
+    r"|GetActivePreset|SyncMpGuestRestore|SaveMpGuestParty"
+    r"|NotifyMpGuestEdited|NotifyMpGuestSummonEdited)\b"
     r"|EEex_GetUDAux|Infinity_SetINI\w+|Infinity_RemoveINIEntry|os\.remove|io\.open"
     r"|BfBot\.Class\.SetOverride|BfBot\._overrides"
     r"|BfBot\.Exec\.(?:Start|Stop|_Complete|_ForceComplete|_SafetyTick|_RecoverItemSwaps)\b"

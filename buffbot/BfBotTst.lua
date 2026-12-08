@@ -120,9 +120,9 @@ end
 
 local _INI_SECTION = "BuffBot"
 local _INI_ABSENT = "\1BuffBot-absent\1"
--- [BuffBot] keys outside _INI_DEFAULTS: the suite's own probe key and the
--- debug-log toggle.
-local _EXTRA_INI_KEYS = { "BB_TestKey", "Debug" }
+-- [BuffBot] keys outside _INI_DEFAULTS: the suite's own probe key, the
+-- debug-log toggle, and the non-LuaJIT MP guest persistence fallback.
+local _EXTRA_INI_KEYS = { "BB_TestKey", "Debug", "MpGuestStore" }
 
 --- Copy a value; subtables shared in the source stay shared in the copy.
 local function _DeepCopy(value, seen)
@@ -184,6 +184,58 @@ local function _RestorePrefs(saved, problems)
     end
 end
 
+--- What each path holds: its bytes, or false when there is no such file.
+-- @return list, or nil + the path that exists but cannot be read
+local function _SaveFiles(paths)
+    local saved = {}
+    if type(io) ~= "table" then return saved end  -- no io: nothing is written
+    for _, path in ipairs(paths) do
+        local f, err, code = io.open(path, "rb")
+        if f then
+            saved[#saved + 1] = { path = path, bytes = f:read("*a") }
+            f:close()
+        elseif code == 2 then  -- ENOENT
+            saved[#saved + 1] = { path = path, bytes = false }
+        else
+            return nil, path .. " (" .. tostring(err) .. ")"
+        end
+    end
+    return saved
+end
+
+local function _ReadBytes(path)
+    if type(io) ~= "table" or type(io.open) ~= "function" then return false end
+    local f = io.open(path, "rb")
+    if not f then return false end
+    local bytes = f:read("*a")
+    f:close()
+    return bytes
+end
+
+--- Put every path back as _SaveFiles found it. Returns what failed.
+local function _RestoreFiles(saved)
+    local problems = {}
+    for _, file in ipairs(saved) do
+        if _ReadBytes(file.path) ~= file.bytes then
+            local err
+            if file.bytes then
+                local out
+                out, err = io.open(file.path, "wb")
+                if out then
+                    out:write(file.bytes)
+                    out:close()
+                end
+            else
+                err = select(2, os.remove(file.path))
+            end
+            if _ReadBytes(file.path) ~= file.bytes then
+                problems[#problems + 1] = file.path .. " (" .. tostring(err) .. ")"
+            end
+        end
+    end
+    return problems
+end
+
 --- Snapshot the player's state together with the scratch copies to use.
 --- Reads only, so a raise here leaves nothing swapped.
 local function _TakePlayerState()
@@ -196,6 +248,8 @@ local function _TakePlayerState()
                 local config, itemSwap = aux[BfBot.Persist._KEY], aux.BBItemSwap
                 saved.members[#saved.members + 1] = {
                     aux = aux, config = config, itemSwap = itemSwap,
+                    mpGuestHydrated = aux.BBMpGuestHydrated,
+                    mpGuestSummonsHydrated = aux.BBMpGuestSummonsHydrated,
                     scratchConfig = _DeepCopy(config),
                     scratchItemSwap = _DeepCopy(itemSwap),
                 }
@@ -204,12 +258,35 @@ local function _TakePlayerState()
     end
     saved.overrides = BfBot._overrides
     saved.scratchOverrides = _DeepCopy(saved.overrides)
+    saved.persist = BfBot.Persist
+    if saved.persist then
+        saved.mpGuestStore = saved.persist._mpGuestStore
+        saved.scratchMpGuestStore = _DeepCopy(saved.mpGuestStore)
+        saved.mpGuestLoaded = saved.persist._mpGuestLoaded
+        saved.mpGuestSummonIdentities = saved.persist._mpGuestSummonIdentities
+        saved.scratchMpGuestSummonIdentities = _DeepCopy(saved.mpGuestSummonIdentities)
+        saved.inMpGuestSync = saved.persist._inMpGuestSync
+        saved.mpGuestBatchDepth = saved.persist._mpGuestBatchDepth
+        saved.mpGuestBatchDirty = saved.persist._mpGuestBatchDirty
+        saved.mpGuestBatchHint = saved.persist._mpGuestBatchHint
+        saved.mpGuestWarned = saved.persist._mpGuestWarned
+        saved.scratchMpGuestWarned = _DeepCopy(saved.mpGuestWarned)
+        if not BfBot._noIO and saved.persist._MP_GUEST_FILE then
+            local guestFiles, guestErr = _SaveFiles({ saved.persist._MP_GUEST_FILE })
+            if not guestFiles then
+                error("could not back up " .. saved.persist._MP_GUEST_FILE
+                    .. ": " .. tostring(guestErr))
+            end
+            saved.mpGuestFiles = guestFiles
+        end
+    end
     saved.theme = BfBot.Theme
     saved.fontSize = saved.theme and saved.theme._fontSize
     saved.ui = BfBot.UI
     if saved.ui then
         saved.panel = { x = saved.ui._panelX, y = saved.ui._panelY,
             w = saved.ui._panelW, h = saved.ui._panelH }
+        saved.mpGuestInitialSlotChosen = saved.ui._mpGuestInitialSlotChosen
     end
     return saved
 end
@@ -220,6 +297,11 @@ local function _UseScratchState(saved)
         member.aux.BBItemSwap = member.scratchItemSwap
     end
     BfBot._overrides = saved.scratchOverrides
+    if saved.persist then
+        saved.persist._mpGuestStore = saved.scratchMpGuestStore
+        saved.persist._mpGuestSummonIdentities = saved.scratchMpGuestSummonIdentities or {}
+        saved.persist._mpGuestWarned = saved.scratchMpGuestWarned or {}
+    end
 end
 
 --- Put the player's own state back. Returns what could not be restored.
@@ -228,14 +310,36 @@ local function _RestorePlayerState(saved)
     for _, member in ipairs(saved.members) do
         member.aux[BfBot.Persist._KEY] = member.config
         member.aux.BBItemSwap = member.itemSwap
+        member.aux.BBMpGuestHydrated = member.mpGuestHydrated
+        member.aux.BBMpGuestSummonsHydrated = member.mpGuestSummonsHydrated
     end
     local scratchOverrides = BfBot._overrides
     BfBot._overrides = saved.overrides
+    if saved.persist then
+        saved.persist._mpGuestStore = saved.mpGuestStore
+        saved.persist._mpGuestLoaded = saved.mpGuestLoaded
+        saved.persist._mpGuestSummonIdentities = saved.mpGuestSummonIdentities or {}
+        saved.persist._inMpGuestSync = saved.inMpGuestSync
+        saved.persist._mpGuestBatchDepth = saved.mpGuestBatchDepth or 0
+        saved.persist._mpGuestBatchDirty = saved.mpGuestBatchDirty or false
+        saved.persist._mpGuestBatchHint = saved.mpGuestBatchHint
+        saved.persist._mpGuestWarned = saved.mpGuestWarned or {}
+    end
+    if saved.ui then
+        saved.ui._mpGuestInitialSlotChosen = saved.mpGuestInitialSlotChosen
+    end
 
     local problems = {}
     local function step(what, fn)
         local ok, err = pcall(fn)
         if not ok then problems[#problems + 1] = what .. ": " .. tostring(err) end
+    end
+    if saved.mpGuestFiles then
+        step("mp guest file", function()
+            for _, p in ipairs(_RestoreFiles(saved.mpGuestFiles)) do
+                problems[#problems + 1] = p
+            end
+        end)
     end
     step("the classifier caches", function()
         -- A classification made under a scratch override must not outlive it.
@@ -305,58 +409,6 @@ local function _GuardPhase(section, body)
         return _summary(section)
     end
     return result and #problems == 0
-end
-
---- What each path holds: its bytes, or false when there is no such file.
--- @return list, or nil + the path that exists but cannot be read
-local function _SaveFiles(paths)
-    local saved = {}
-    if type(io) ~= "table" then return saved end  -- no io: nothing is written
-    for _, path in ipairs(paths) do
-        local f, err, code = io.open(path, "rb")
-        if f then
-            saved[#saved + 1] = { path = path, bytes = f:read("*a") }
-            f:close()
-        elseif code == 2 then  -- ENOENT
-            saved[#saved + 1] = { path = path, bytes = false }
-        else
-            return nil, path .. " (" .. tostring(err) .. ")"
-        end
-    end
-    return saved
-end
-
-local function _ReadBytes(path)
-    if type(io) ~= "table" or type(io.open) ~= "function" then return false end
-    local f = io.open(path, "rb")
-    if not f then return false end
-    local bytes = f:read("*a")
-    f:close()
-    return bytes
-end
-
---- Put every path back as _SaveFiles found it. Returns what failed.
-local function _RestoreFiles(saved)
-    local problems = {}
-    for _, file in ipairs(saved) do
-        if _ReadBytes(file.path) ~= file.bytes then
-            local err
-            if file.bytes then
-                local out
-                out, err = io.open(file.path, "wb")
-                if out then
-                    out:write(file.bytes)
-                    out:close()
-                end
-            else
-                err = select(2, os.remove(file.path))
-            end
-            if _ReadBytes(file.path) ~= file.bytes then
-                problems[#problems + 1] = file.path .. " (" .. tostring(err) .. ")"
-            end
-        end
-    end
-    return problems
 end
 
 -- ============================================================
@@ -3745,6 +3797,100 @@ function BfBot.Test.Mp()
     _check(okq and (q == nil or #q == 0),
         "all casters filtered → empty queue (ok=" .. tostring(okq)
         .. " n=" .. tostring(q and #q or "nil") .. ")")
+
+    -- ---- Test 5: IsMpHost / IsMpGuest contract ----
+    P("")
+    P("  [5] IsMpHost / IsMpGuest contract")
+    _check(type(BfBot.Mp.IsMpHost) == "function", "IsMpHost is a function")
+    _check(type(BfBot.Mp.IsMpGuest) == "function", "IsMpGuest is a function")
+    local isHost = BfBot.Mp.IsMpHost()
+    local isGuest = BfBot.Mp.IsMpGuest()
+    _check(type(isHost) == "boolean" and type(isGuest) == "boolean",
+        "IsMpHost/IsMpGuest return booleans")
+    _check(not (isHost and isGuest), "IsMpHost and IsMpGuest are mutually exclusive")
+
+    -- ---- Test 6: MP guest persistence survives host _Import overwrite ----
+    P("")
+    P("  [6] MP guest persistence round-trip across host _Import overwrite")
+    local prot = BfBot.Persist._FindSeatedProtagonist and BfBot.Persist._FindSeatedProtagonist()
+    local guestSprite = EEex_Sprite_GetInPortrait(1) or prot
+    if prot and guestSprite and type(EEex_GetUDAux) == "function" then
+        local realIsGuest = BfBot.Mp.IsMpGuest
+        local realCtrl = BfBot.Mp.IsLocallyControlled
+        local guestSlot = EEex_Sprite_GetPortraitIndex(guestSprite)
+        local okRt, rtErr = pcall(function()
+            BfBot.Mp.IsMpGuest = function() return true end
+            BfBot.Mp.IsLocallyControlled = function(s)
+                return s and EEex_Sprite_GetPortraitIndex(s) == guestSlot
+            end
+            BfBot.Persist._mpGuestStore = { v = 1, campaigns = {} }
+            BfBot.Persist._mpGuestLoaded = true
+            BfBot.Persist._mpGuestSummonIdentities = {}
+            for slot = 0, 5 do
+                local s = EEex_Sprite_GetInPortrait(slot)
+                if s then
+                    local aux = EEex_GetUDAux(s)
+                    aux.BBMpGuestHydrated = nil
+                    aux.BBMpGuestSummonsHydrated = nil
+                end
+            end
+
+            BfBot.Persist.SyncMpGuestRestore()
+            local customIdx = BfBot.Persist.CreatePresetAll("GuestMpTest")
+            local cfg = BfBot.Persist.GetConfig(guestSprite)
+            cfg.presets[1].spells["MP_TEST_SPL"] = {
+                kind = "spl", on = 1, tgt = "s", pri = 1, rep = 3, lock = 0
+            }
+            BfBot.Persist.SetSpellRepeat(guestSprite, 1, "MP_TEST_SPL", 3, "spl")
+            local sumPreset = BfBot.Persist.GetSummonPreset("clone:" .. BfBot._GetName(guestSprite), 1)
+            if sumPreset and sumPreset.spells then
+                sumPreset.spells["MP_SUM_SPL"] = { on = 1, tgt = "s", pri = 1, rep = 2 }
+                BfBot.Persist.NotifyMpGuestSummonEdited("clone:" .. BfBot._GetName(guestSprite))
+            end
+
+            -- Simulate host save overwriting every slot on reload
+            for slot = 0, 5 do
+                local s = EEex_Sprite_GetInPortrait(slot)
+                if s then
+                    local aux = EEex_GetUDAux(s)
+                    aux.BBMpGuestHydrated = nil
+                    aux.BBMpGuestSummonsHydrated = nil
+                    BfBot.Persist._Import(s, { cfg = BfBot.Persist.GetDefaultConfig() })
+                end
+            end
+            BfBot.Persist._mpGuestSummonIdentities = {}
+
+            -- Force disk reload path if io is available
+            if not BfBot._noIO then
+                BfBot.Persist._mpGuestStore = nil
+                BfBot.Persist._mpGuestLoaded = false
+            end
+
+            BfBot.Persist.SyncMpGuestRestore()
+            local restored = BfBot.Persist.GetConfig(guestSprite)
+            local restoredSpell = restored and restored.presets[1]
+                and restored.presets[1].spells["MP_TEST_SPL"]
+            _check(restoredSpell ~= nil and restoredSpell.on == 1 and restoredSpell.rep == 3,
+                "guest spell survives host _Import overwrite")
+            if customIdx then
+                local protCfg = BfBot.Persist.GetConfig(prot)
+                _check(protCfg and protCfg.presets[customIdx]
+                    and protCfg.presets[customIdx].name == "GuestMpTest",
+                    "protagonist preset header aligned for Quick Menu")
+            end
+            local restoredSum = BfBot.Persist.PeekSummonPreset(
+                "clone:" .. BfBot._GetName(guestSprite), 1)
+            _check(restoredSum and restoredSum.spells["MP_SUM_SPL"]
+                and restoredSum.spells["MP_SUM_SPL"].rep == 2,
+                "guest clone summon preset survives host _Import overwrite")
+        end)
+        BfBot.Mp.IsMpGuest = realIsGuest
+        BfBot.Mp.IsLocallyControlled = realCtrl
+        _check(okRt, "MP guest round-trip ran without error"
+            .. (okRt and "" or (": " .. tostring(rtErr))))
+    else
+        _warning("Party sprites unavailable; skipping MP guest round-trip")
+    end
 
     P("")
     return _summary("Multiplayer")

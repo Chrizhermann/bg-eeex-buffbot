@@ -102,7 +102,10 @@ The panel's run-local **Active** button overrides it for one run (`BfBot.Exec.Se
 ### Presets, Repeat Casts & Bug Reports
 
 - **Presets & repeats:** *Long Buffs* and *Short Buffs* auto-populate on first open
-  (newly recruited companions inherit the protagonist's preset names and slots). Repeats
+  (newly recruited companions inherit the protagonist's preset names and slots).
+  In multiplayer, guests automatically keep their own presets, custom preset tabs,
+  Quick Cast settings, and clone/summon setups saved locally on their own machine
+  across save loads and restarts without needing host changes. Repeats
   (`R1`–`R5`) run target-major (`A, A, B, B`); AoEs run N times total.
 - **Reporting bugs:** Open an issue on
   [GitHub Issues](https://github.com/Chrizhermann/bg-eeex-buffbot/issues) with your game

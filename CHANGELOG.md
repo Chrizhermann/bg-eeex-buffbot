@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.16.3 (2026-12-09) — multiplayer guests keep their presets across save loads
+
+Fixes the multiplayer guest persistence bug where reloading a host's save overwrote every guest character's BuffBot presets with the host's configuration.
+
+### Fixed
+- **Multiplayer guests keep their presets across loads and restarts.** When running as a connected multiplayer guest (`BfBot.Mp.IsMpGuest()`), BuffBot now persists your controlled characters' configs, classifier overrides, and clone/summon setups locally on the guest client (`buffbot_mp_guest.lua` in the game root, with automatic hex-encoded `baldur.ini` fallback when file I/O is disabled) and re-applies them automatically after the host's save finishes seating the party.
+- **Party preset tabs and Quick Menu stay aligned on the guest.** Because the right-click actionbar Quick Menu and clone presets read from Slot 0 (`Protagonist`), BuffBot also synchronizes the guest's preset tab names, categories, Quick Cast/Auto-Order flags, and guest-edited summon/clone presets locally without altering the host's save data.
+- **Mid-session Character Arbitration and guest UI ergonomics.** Handing character control to a guest mid-session automatically restores their saved preset (and refreshes an open BuffBot panel immediately), and opening BuffBot as a guest defaults to your first locally controlled character instead of the host's Slot 0.
+
+### Added
+- **Multiplayer host/guest detection (`BfBot.Mp.IsMpHost`, `BfBot.Mp.IsMpGuest`)** backed by engine `CChitin.cNetwork` flags (`m_bConnectionEstablished` / `m_bIsHost`), failing closed in single-player or when network fields are unavailable.
+- **Sandboxed local guest store & tests:** Safe chunk loader rejecting bytecode/globals, 12 offline unit/integration tests in `tests/test_mp_guest_persistence.py`, active-state guard coverage in `tests/test_runall_restores_player_state.py`, and in-game host/guest verification (`[5]` and `[6]`) in `BfBot.Test.Mp()`.
+
+### Tested
+- Automated: 2,137 offline tests.
+- Live: the headless in-game suite (`BfBot.Test.RunAll()`) in a BG2:EE 2.7.3.0 lab with EEex 1.3.1, 917 checks passed and none failed. Two live networked game instances over TCP/DirectPlay were not run; multiplayer host/guest flag transitions and save-unmarshal overwrites were exercised through the in-game lab suite and offline runtime simulations.
+
 ## v1.16.2 (2026-11-16) — complete Italian translation
 
 Updates the Italian catalog (`buffbot/lang/italian/setup.tra`) to cover all

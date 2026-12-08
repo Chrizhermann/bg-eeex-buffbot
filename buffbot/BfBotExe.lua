@@ -2335,6 +2335,19 @@ function BfBot.Exec._SafetyTick()
         BfBot.Exec._HardReset()
     end
 
+    if BfBot.Persist and BfBot.Persist.SyncMpGuestRestore then
+        local okSync, hydratedOrErr = pcall(BfBot.Persist.SyncMpGuestRestore)
+        if not okSync then
+            local message = "[Persist] MP guest sync failed: " .. tostring(hydratedOrErr)
+            if BfBot.Exec._mpGuestSyncWarning ~= message then
+                BfBot.Exec._mpGuestSyncWarning = message
+                BfBot._Warn(message)
+            end
+        elseif hydratedOrErr and buffbot_isOpen and BfBot.UI and BfBot.UI._Refresh then
+            pcall(BfBot.UI._Refresh)
+        end
+    end
+
     -- Remove the F12 preset innates earlier versions granted to party members
     -- (BfBot.Innate._RemoveLegacy). It applies its effects directly and queues
     -- no action, so a run in progress is unaffected. A failure repeats every
