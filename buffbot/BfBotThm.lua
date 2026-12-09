@@ -531,9 +531,35 @@ end
 --
 -- For lists, BeforeListRendersItemListener fires per cell render — perfect
 -- for the spell-row cells that re-instantiate from column templates per row.
+--- Gate EEex's global BeforeListRenderingItem C++ hook so it runs ONLY
+-- when BUFFBOT_MAIN is open (unless a third-party mod also registered a
+-- list render listener). EEex's own EEex_Menu.lua warns that leaving
+-- Menu_LuaHook_BeforeListRenderingItem_Enabled active causes extreme
+-- stuttering when UncapFPS is enabled.
+function BfBot.Theme._SetListRenderHookActive(wantActive)
+    if type(EEex) ~= "table" then return end
+    local ownLists = BfBot.Theme._registeredListNames
+    if wantActive then
+        if type(ownLists) == "table" and next(ownLists) ~= nil then
+            EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled = true
+        end
+        return
+    end
+    local listeners = EEex_Menu_BeforeListRendersItemListeners
+    if type(listeners) == "table" and type(ownLists) == "table" then
+        for listName in pairs(listeners) do
+            if not ownLists[listName] then
+                return
+            end
+        end
+    end
+    EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled = false
+end
+
 function BfBot.Theme._RegisterFontRenderListeners()
     if not EEex_Menu_AddBeforeUIItemRenderListener then return end
     if BfBot.Theme._fontListenersRegistered then return end
+    BfBot.Theme._registeredListNames = BfBot.Theme._registeredListNames or {}
 
     -- Global cache of items we've already wired so reload doesn't re-stack.
     -- Listener storage is by-name, so re-registering just replaces.
@@ -560,6 +586,7 @@ function BfBot.Theme._RegisterFontRenderListeners()
             if item.list and EEex_Menu_AddBeforeListRendersItemListener then
                 local listNameOk, listName = pcall(function() return item.name:get() end)
                 if listNameOk and listName and listName ~= "" then
+                    BfBot.Theme._registeredListNames[listName] = true
                     EEex_Menu_AddBeforeListRendersItemListener(listName, function(_list, cell)
                         _updateItemPoint(cell)
                     end)
@@ -573,6 +600,9 @@ function BfBot.Theme._RegisterFontRenderListeners()
         _attachItemListeners(EEex_Menu_Find(menuName))
     end
     BfBot.Theme._fontListenersRegistered = true
+    local mainOpen = type(Infinity_IsMenuOnStack) == "function"
+        and Infinity_IsMenuOnStack("BUFFBOT_MAIN") and true or false
+    BfBot.Theme._SetListRenderHookActive(mainOpen)
 end
 
 --- Set font size (1=small, 2=medium, 3=large). Clamped to [1,3].
@@ -803,7 +833,8 @@ BfBot.Theme._registered = BfBot.Theme._registered or false
 -- localization files. Falls through silently for missing keys (showing the
 -- raw key in the UI), so populating it here is the safest path.
 local function _populateUiStrings()
-    if not uiStrings then return end
+    _G.uiStrings = _G.uiStrings or {}
+    local uiStrings = _G.uiStrings
     uiStrings.BuffBot_Tab = BfBot.L10N.Get("options.tab")
     uiStrings.BuffBot_DarkMode = BfBot.L10N.Get("options.dark_mode")
     uiStrings.BuffBot_DarkMode_Desc = BfBot.L10N.Get("options.dark_mode_description")
@@ -829,6 +860,18 @@ local function _populateUiStrings()
     uiStrings.BuffBot_RefreshBelow_1m = BfBot.L10N.Get("options.refresh_below_1m")
     uiStrings.BuffBot_RefreshBelow_5m = BfBot.L10N.Get("options.refresh_below_5m")
     uiStrings.BuffBot_RefreshBelow_1h = BfBot.L10N.Get("options.refresh_below_1h")
+    if type(_G.EEex_Options_Private_Tabs) == "table" and #_G.EEex_Options_Private_Tabs > 1
+        and type(_G.EEex_Utility_AlphanumericSortTable) == "function"
+        and type(_G.getUiString) == "function" then
+        pcall(function()
+            _G.EEex_Utility_AlphanumericSortTable(_G.EEex_Options_Private_Tabs, function(tab)
+                return _G.getUiString(tab.label)
+            end)
+            if type(_G.EEex_Options_Private_SpecialSortTabs) == "function" then
+                _G.EEex_Options_Private_SpecialSortTabs()
+            end
+        end)
+    end
 end
 
 -- Radio presets for the RefreshBelow threshold, in seconds (issue #84). The
@@ -1159,5 +1202,12 @@ function BfBot.Theme._RegisterOptionsTab()
     _patchRadio("BuffBot_ItemUseMode", itemUseEntries)
     _patchRadio("BuffBot_RefreshBelow", refreshBelowEntries)
 
+    if not BfBot.Theme._translationHooked
+        and type(EEex_Menu_AddTranslationLoadedListener) == "function" then
+        BfBot.Theme._translationHooked = true
+        EEex_Menu_AddTranslationLoadedListener(function()
+            _populateUiStrings()
+        end)
+    end
     BfBot.Theme._registered = true
 end

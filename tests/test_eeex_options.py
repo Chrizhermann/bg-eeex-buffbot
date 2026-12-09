@@ -409,3 +409,64 @@ def test_a_scale_that_makes_no_sense_leaves_the_caption_alone(options_lua, scale
     options_lua.execute(
         "BfBot.Theme.ApplyCaptionScales({ bbSort = %s })" % scale)
     assert _render(options_lua, "bbSort_t") == 12
+
+
+def test_list_render_hook_is_gated_to_open_panel_and_preserves_third_party_listeners(options_lua):
+    res = options_lua.execute("""
+        EEex = { Menu_LuaHook_BeforeListRenderingItem_Enabled = false }
+        EEex_Menu_BeforeListRendersItemListeners = {}
+        local fakeListItem = {
+            name = { get = function() return "bbSpellList" end },
+            list = {},
+            next = nil,
+        }
+        function EEex_Menu_Find(name)
+            if name == "BUFFBOT_MAIN" then return { items = fakeListItem } end
+            return { items = nil }
+        end
+        function EEex_Menu_AddBeforeUIItemRenderListener() end
+        function EEex_Menu_AddBeforeListRendersItemListener(listName, fn)
+            EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled = true
+            EEex_Menu_BeforeListRendersItemListeners[listName] = { fn }
+        end
+        function Infinity_IsMenuOnStack() return false end
+
+        BfBot.Theme._RegisterFontRenderListeners()
+        local afterReg = EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled
+
+        BfBot.Theme._SetListRenderHookActive(true)
+        local afterOpen = EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled
+
+        BfBot.Theme._SetListRenderHookActive(false)
+        local afterClose = EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled
+
+        -- If another mod also registered a list listener, closing BuffBot must NOT turn off EEex's hook.
+        EEex_Menu_BeforeListRendersItemListeners["OTHER_MOD_LIST"] = { function() end }
+        BfBot.Theme._SetListRenderHookActive(true)
+        BfBot.Theme._SetListRenderHookActive(false)
+        local afterCloseWithThirdParty = EEex.Menu_LuaHook_BeforeListRenderingItem_Enabled
+
+        return {
+            afterReg = afterReg,
+            afterOpen = afterOpen,
+            afterClose = afterClose,
+            afterCloseWithThirdParty = afterCloseWithThirdParty,
+        }
+    """)
+    assert res["afterReg"] is False
+    assert res["afterOpen"] is True
+    assert res["afterClose"] is False
+    assert res["afterCloseWithThirdParty"] is True
+
+
+def test_options_uistrings_survive_l_en_us_wipe(options_lua):
+    options_lua.execute("""
+        local trans = {}
+        function EEex_Menu_AddTranslationLoadedListener(fn) table.insert(trans, fn) end
+        BfBot.L10N.Get = function(k) return "TX:" .. k end
+        BfBot.Theme._RegisterOptionsTab()
+        assert(uiStrings.BuffBot_Tab == "TX:options.tab")
+        uiStrings = { BuffBot_Tab = "BuffBot_Tab" }
+        for _, fn in ipairs(trans) do fn() end
+        assert(uiStrings.BuffBot_Tab == "TX:options.tab")
+    """)
