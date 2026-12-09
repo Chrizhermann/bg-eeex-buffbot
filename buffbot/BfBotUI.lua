@@ -1474,9 +1474,21 @@ function BfBot.UI._Layout()
     local barX = cx + labelW + gapS
     setArea("bbSearchLabel", cx, searchY, labelW, searchH)
     local barRight = (recipient and orderX or filterX) - gapS
-    setArea("bbSearchBg", barX, searchY, math.max(barRight - barX, 40), searchH)
-    setArea("bbSearch", barX + 8, searchY + 3,
-        math.max(barRight - barX - 16, 24), searchH - 6)
+    local searchW = math.max(barRight - barX, 40)
+    -- 3-slice search bar: left cap (30x26, holds the magnifying glass at 1:1
+    -- aspect ratio) and right cap (26x26, holds the end filigree at 1:1); only
+    -- the plain middle span stretches with the panel width.
+    local leftCapW = math.min(30, math.floor((searchW - 1) * 30 / 56))
+    local rightCapW = math.min(26, searchW - 1 - leftCapW)
+    local midCapW = searchW - leftCapW - rightCapW
+    setArea("bbSearchBg", barX, searchY, leftCapW, searchH)
+    setArea("bbSearchBgM", barX + leftCapW, searchY, midCapW, searchH)
+    setArea("bbSearchBgR", barX + leftCapW + midCapW, searchY, rightCapW, searchH)
+    local hasChrome = BfBot.Theme and BfBot.Theme.HasChromeArt and BfBot.Theme.HasChromeArt()
+    local editPadL = hasChrome and math.min(28, math.floor(searchW / 2)) or 8
+    local editPadR = math.min(10, math.floor(searchW / 4))
+    setArea("bbSearch", barX + editPadL, searchY + 3,
+        math.max(searchW - editPadL - editPadR, 12), searchH - 6)
     setArea("bbPartyOrder", orderX, searchY, math.max(orderW, 1), searchH)
     setArea("bbPartyFilter", filterX, searchY, math.max(filterW, 1), searchH)
     setArea("bbSearchClear", clearX, searchY, clearW, searchH)
@@ -4344,6 +4356,15 @@ end
 --- The inset bar behind the search box.
 function BfBot.UI._SearchBam()
     return BfBot.Theme.HasChromeArt() and "BFBSEAR" or ""
+end
+
+--- Text colour inside the search box: light plate ink over BFBSEAR's dark
+--- well, falling back to body ink on bare parchment when chrome art is absent.
+function BfBot.UI._SearchTextColor()
+    if BfBot.Theme and BfBot.Theme.HasChromeArt and BfBot.Theme.HasChromeArt() then
+        return BfBot.UI._T("btnText")
+    end
+    return BfBot.UI._T("text")
 end
 
 --- The wider plate behind Cast and Cast Character.

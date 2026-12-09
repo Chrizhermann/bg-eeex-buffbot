@@ -13,6 +13,7 @@ The art itself is four cycles — one per skin, 0 SoD / 1 IWD / 2 BG2 /
 from __future__ import annotations
 
 import re
+import struct
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,7 @@ def lua() -> LuaRuntime:
     # theme and UI modules would drag in the engine's menu globals.
     for source, names in (
         (THEME_SOURCE, ("HasChromeArt", "ControlSkin", "ButtonBam")),
-        (UI_SOURCE, ("_PlateBam", "_TabBam", "_CastBam", "_ChromeSeq", "_TabFrame", "_IsHeld", "_ChromeFrame")),
+        (UI_SOURCE, ("_PlateBam", "_TabBam", "_CastBam", "_ChromeSeq", "_TabFrame", "_IsHeld", "_ChromeFrame", "_SearchTextColor")),
     ):
         for name in names:
             pattern = re.compile(
@@ -703,3 +704,70 @@ def test_an_install_that_never_chose_a_scheme_opens_on_one_palette() -> None:
     assert _palettes()[name]["bgResref"] == "BFBOTBG", (
         "the default no longer opens on the parchment installs have always had"
     )
+
+
+def test_search_bar_bam_provides_3_slice_frames_per_skin() -> None:
+    """BFBSEAR.BAM must keep frame +0 as the full bar and add 3-slice frames
+    (+1 left cap with magnifying glass, +2 middle span, +3 right cap) per skin,
+    with caps matching the 30:26 and 26:26 display aspect ratios."""
+    raw = (ROOT / "buffbot/visual/BFBSEAR.BAM").read_bytes()
+    assert raw[:8] == b"BAM V2  "
+    nf, nc, nb, fo, co, bo = struct.unpack_from("<IIIIII", raw, 8)
+    assert nc == 4
+    assert nf == 16
+    assert nb == 16
+
+    frames = [struct.unpack_from("<HHhhHH", raw, fo + i * 12) for i in range(nf)]
+    cycles = [struct.unpack_from("<HH", raw, co + i * 4) for i in range(nc)]
+    blocks = [struct.unpack_from("<IIIIIII", raw, bo + i * 28) for i in range(nb)]
+
+    for skin, page in enumerate((88888, 88889, 88890, 88891)):
+        count, start = cycles[skin]
+        assert count == 4
+        full_w, full_h, _, _, b0, bc0 = frames[start]
+        left_w, left_h, _, _, b1, bc1 = frames[start + 1]
+        mid_w, mid_h, _, _, b2, bc2 = frames[start + 2]
+        right_w, right_h, _, _, b3, bc3 = frames[start + 3]
+
+        assert (bc0, bc1, bc2, bc3) == (1, 1, 1, 1)
+        assert left_h == full_h and mid_h == full_h and right_h == full_h
+        assert left_w + mid_w + right_w == full_w
+
+        # Caps match 30:26 and 26:26 display ratios within <1%.
+        assert abs((left_w / left_h) - (30 / 26)) < 0.01
+        assert abs((right_w / right_h) - (26 / 26)) < 0.01
+
+        assert blocks[b0] == (page, 0, 0, full_w, full_h, 0, 0)
+        assert blocks[b1] == (page, 0, 0, left_w, full_h, 0, 0)
+        assert blocks[b2] == (page, left_w, 0, mid_w, full_h, 0, 0)
+        assert blocks[b3] == (page, left_w + mid_w, 0, right_w, full_h, 0, 0)
+
+
+def test_menu_renders_search_bar_as_three_slices_behind_edit() -> None:
+    """BuffBot.menu declares left cap, stretchable middle, and right cap
+    labels before the bbSearch edit control."""
+    slice_names = ("bbSearchBg", "bbSearchBgM", "bbSearchBgR")
+    positions = [MENU.index(f'name "{name}"') for name in slice_names]
+    edit_pos = MENU.index('name "bbSearch"')
+    assert positions == sorted(positions)
+    assert positions[-1] < edit_pos
+
+    for expected_frame, name in enumerate(slice_names, start=1):
+        start = MENU.index(f'name "{name}"')
+        block = MENU[start : MENU.index("\n\t}", start)]
+        assert 'bam lua "BfBot.UI._SearchBam()"' in block, name
+        assert 'sequence lua "BfBot.UI._ChromeSeq()"' in block, name
+        assert f"frame {expected_frame}" in block, name
+        assert "scaleToClip" in block, name
+        assert "ignoreEvents" in block, name
+
+    edit_block = MENU[edit_pos : MENU.index("\n\t}", edit_pos)]
+    assert 'text color lua "BfBot.UI._SearchTextColor()"' in edit_block
+
+
+def test_search_text_color_uses_light_plate_ink_over_dark_search_well(lua) -> None:
+    lua.execute("BfBot.UI._T = function(key) return 'COLOR_' .. key end")
+    with_art(lua, True)
+    assert lua.eval("BfBot.UI._SearchTextColor()") == "COLOR_btnText"
+    with_art(lua, False)
+    assert lua.eval("BfBot.UI._SearchTextColor()") == "COLOR_text"

@@ -479,3 +479,73 @@ def test_a_wider_panel_gives_the_footer_rows_more_of_it(
         _inner, _seams, left, right = _row_seams(areas, FOOTER_GROUPS[row_name])
         spans.append(right - left)
     assert spans[0] < spans[1] < spans[2], (row_name, spans)
+
+
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(700, 480), (1075, 621), (1400, 900), (1920, 1080), (2560, 1440)],
+)
+@pytest.mark.parametrize("recipient", (False, True))
+def test_search_bar_caps_stay_unstretched_across_panel_widths(
+    repeat_ui_lua, width, height, recipient
+) -> None:
+    """Left cap (magnifying glass) stays 30x26 and right cap stays 26x26; only
+    the middle span stretches with the panel width, with zero gap."""
+    repeat_ui_lua.execute(
+        f'BfBot.UI._perspective = "{"recipient" if recipient else "caster"}"'
+    )
+    areas = _layout(repeat_ui_lua, width, height)
+    lx, ly, lw, lh = areas["bbSearchBg"]
+    mx, my, mw, mh = areas["bbSearchBgM"]
+    rx, ry, rw, rh = areas["bbSearchBgR"]
+
+    assert (lw, lh) == (30, 26)
+    assert (rw, rh) == (26, 26)
+    assert ly == my == ry
+    assert lh == mh == rh == 26
+    assert lx + lw == mx
+    assert mx + mw == rx
+    assert mw > 0
+
+
+@pytest.mark.parametrize("recipient", (False, True))
+def test_search_bar_slices_clamp_cleanly_at_minimum_width(
+    repeat_ui_lua, recipient
+) -> None:
+    """Even at the 550x350 minimum panel (including recipient view where extra
+    toggles share the row), all three slices keep >=1px width and abut."""
+    repeat_ui_lua.execute(
+        f'BfBot.UI._perspective = "{"recipient" if recipient else "caster"}"'
+    )
+    areas = _layout(repeat_ui_lua, 550, 350)
+    lx, ly, lw, lh = areas["bbSearchBg"]
+    mx, my, mw, mh = areas["bbSearchBgM"]
+    rx, ry, rw, rh = areas["bbSearchBgR"]
+
+    assert lw >= 1 and mw >= 1 and rw >= 1
+    assert ly == my == ry
+    assert lh == mh == rh == 26
+    assert lx + lw == mx
+    assert mx + mw == rx
+
+
+@pytest.mark.parametrize("chrome_art", (True, False))
+def test_search_edit_clears_the_magnifying_glass_when_chrome_art_is_active(
+    repeat_ui_lua, chrome_art
+) -> None:
+    """Search input starts past the magnifying glass (barX + 28) with chrome
+    art enabled, or at barX + 8 without it, staying inside the bar."""
+    repeat_ui_lua.execute(
+        'BfBot.UI._perspective = "caster"; '
+        f"BfBot.Theme.HasChromeArt = function() return {'true' if chrome_art else 'false'} end"
+    )
+    areas = _layout(repeat_ui_lua, 1075, 621)
+    lx, _, lw, _ = areas["bbSearchBg"]
+    rx, _, rw, _ = areas["bbSearchBgR"]
+    ex, _, ew, _ = areas["bbSearch"]
+    bar_right = rx + rw
+    expected_offset = 28 if chrome_art else 8
+
+    assert ex == lx + expected_offset
+    assert ex + ew <= bar_right
+    assert ew > 0

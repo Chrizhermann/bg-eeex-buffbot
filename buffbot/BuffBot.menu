@@ -1120,10 +1120,30 @@ menu
 		name "bbSearchBg"
 		bam lua "BfBot.UI._SearchBam()"
 		sequence lua "BfBot.UI._ChromeSeq()"
-		frame 0
+		frame 1
 		scaleToClip
 		ignoreEvents
-		area 0 0 200 26
+		area 0 0 30 26
+	}
+	label
+	{
+		name "bbSearchBgM"
+		bam lua "BfBot.UI._SearchBam()"
+		sequence lua "BfBot.UI._ChromeSeq()"
+		frame 2
+		scaleToClip
+		ignoreEvents
+		area 0 0 144 26
+	}
+	label
+	{
+		name "bbSearchBgR"
+		bam lua "BfBot.UI._SearchBam()"
+		sequence lua "BfBot.UI._ChromeSeq()"
+		frame 3
+		scaleToClip
+		ignoreEvents
+		area 0 0 26 26
 	}
 	edit
 	{
@@ -1131,7 +1151,7 @@ menu
 		var "buffbot_searchText"
 		action "return 1"
 		text style "bb_edit"
-		text color lua "BfBot.UI._T('text')"
+		text color lua "BfBot.UI._SearchTextColor()"
 		maxlines 1
 		area 0 0 190 22
 	}
