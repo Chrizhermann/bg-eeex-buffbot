@@ -18,10 +18,10 @@ menu
 		actionAlt "BfBot.UI._ToggleQuickMenu()"
 		tooltip lua "BfBot.L10N.Get('ui.tooltip.hud_shortcuts')"
 		bam       "BFBOTAB"
-		sequence  0
+		sequence lua "BfBot.UI._HudButtonSeq()"
 		frame lua "buffbot_btnFrame"
 		scaleToClip
-		area 4 4 48 48
+		area 2 0 52 52
 	}
 
 	-- Safety net tick: runs every frame, rate-limited internally to ~2s.

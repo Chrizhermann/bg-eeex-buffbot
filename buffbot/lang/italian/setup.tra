@@ -556,3 +556,12 @@
 
 // ui.repeat.party_split
 @782 = ~Due personaggi lanciano questo Buff un numero diverso di volte. Il pulsante mostra il valore più alto, che corrisponde al numero di lanci previsti. Modificandolo, imposti lo stesso numero per entrambi. Clic sinistro per aumentare; clic destro per diminuire.~
+
+// options.color_scheme_vbg2
+@783 = ~Baldur's Gate 2 (EE classico)~
+
+// options.color_scheme_vsod
+@784 = ~Siege of Dragonspear (EE classico)~
+
+// options.color_scheme_vbg1
+@785 = ~Baldur's Gate 1 (EE classico)~
