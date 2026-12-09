@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.16.4 (2026-12-09) — gate per-frame list render hook & persist EEex Options strings
+
+### Fixed
+- **Eliminate idle UI list-render hook stutter (`BfBotThm.lua`, `BfBotUI.lua`):** Gated EEex's global `Menu_LuaHook_BeforeListRenderingItem_Enabled` flag so list-cell font resizing only activates while `BUFFBOT_MAIN` is open (respecting any third-party list listeners), preventing per-frame Lua callbacks across unrelated game menus at high uncapped FPS.
+- **Persist `BuffBot` tab translations across `L_en_US` reloads (`BfBotThm.lua`):** Re-registers `uiStrings.BuffBot_*` on `EEex_Menu_AddTranslationLoadedListener` and re-sorts `EEex_Options_Private_Tabs`.
+
+### Tested
+- Automated: 2,139 offline tests.
+- Live: the quiet-lab check in a BG2:EE 2.7.3.0 lab with EEex 1.3.1 confirmed `BeforeListRenderingItem_Enabled == false` while `BUFFBOT_MAIN` is closed, `true` while open, `false` again after closing, and `BuffBot_Tab == "BuffBot"` surviving `L_en_US` translation reloads. Alternate engine builds and full multiplayer TCP gameplay were not run.
+
 ## v1.16.3 (2026-12-09) — multiplayer guests keep their presets across save loads
 
 Fixes the multiplayer guest persistence bug where reloading a host's save overwrote every guest character's BuffBot presets with the host's configuration.

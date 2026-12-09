@@ -1125,16 +1125,28 @@ def test_release_changelog_records_final_automated_and_live_boundaries():
     flat = " ".join(current_normalized.split())
 
     assert current_release.startswith(
-        "v1.16.3 (2026-12-09) — multiplayer guests keep their presets across "
-        "save loads"
+        "v1.16.4 (2026-12-09) — gate per-frame list render hook & persist "
+        "EEex Options strings"
     )
-    assert "buffbot_mp_guest.lua" in flat
-    assert "protagonist" in flat
-    assert "automated: 2,137 offline tests" in flat
-    assert "917 checks passed and none failed" in flat
+    assert "beforelistrenderingitem_enabled" in flat
+    assert "buffbot_main" in flat
+    assert "automated: 2,139 offline tests" in flat
+    assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in flat
+    assert "alternate engine builds and full multiplayer tcp gameplay were not run" in flat
+
+    mp_guest_release = " ".join(
+        source.split("\n## v1.16.3 (2026-12-09)", 1)[1]
+        .split("\n## ", 1)[0].casefold().split())
+    assert mp_guest_release.startswith(
+        "— multiplayer guests keep their presets across save loads"
+    )
+    assert "buffbot_mp_guest.lua" in mp_guest_release
+    assert "protagonist" in mp_guest_release
+    assert "automated: 2,137 offline tests" in mp_guest_release
+    assert "917 checks passed and none failed" in mp_guest_release
     assert (
         "two live networked game instances over tcp/directplay were not run"
-        in flat
+        in mp_guest_release
     )
 
     italian_release = " ".join(

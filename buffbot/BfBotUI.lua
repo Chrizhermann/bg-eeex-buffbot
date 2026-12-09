@@ -1877,6 +1877,9 @@ end
 
 function BfBot.UI._OnOpen()
     buffbot_isOpen = true
+    if BfBot.Theme and BfBot.Theme._SetListRenderHookActive then
+        BfBot.Theme._SetListRenderHookActive(true)
+    end
     BfBot.UI._Layout()
     if BfBot.Persist and BfBot.Persist.SyncMpGuestRestore then
         BfBot.Persist.SyncMpGuestRestore()
@@ -1911,6 +1914,9 @@ end
 
 function BfBot.UI._OnClose()
     buffbot_isOpen = false
+    if BfBot.Theme and BfBot.Theme._SetListRenderHookActive then
+        BfBot.Theme._SetListRenderHookActive(false)
+    end
     BfBot.UI._spellListRefreshPending = nil
     BfBot.UI._SaveLayout()
     if BfBot.Persist and BfBot.Persist.NotifyMpGuestEdited then
