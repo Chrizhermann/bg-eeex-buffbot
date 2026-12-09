@@ -107,7 +107,9 @@ MAIN_OUTPUT_FILES = {
     "mos9922.pvrz",
     "mos9923.pvrz",
     "bfbotfr3.pvrz",
+    "bfbotfv1.pvrz",
     "bfbotfv2.pvrz",
+    "bfbotfvs.pvrz",
     "bfbot_l10n.tra",
     # The themed control art installs flat into override/ beside everything
     # else — the engine resolves resources there, not in subfolders.

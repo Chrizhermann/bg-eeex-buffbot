@@ -128,6 +128,9 @@ def test_inventory_item_mode_radio_stages_selection_and_persists_both_choices(op
         # SoD red (#102). tests/test_panel_chrome.py pins it to the palettes.
         ("sod_light", 0), ("sod_dark", 0),
         ("bg2_light", 2), ("bg2_dark", 2),
+        ("vbg2_light", 4), ("vbg2_dark", 4),
+        ("vbg1_light", 5), ("vbg1_dark", 5),
+        ("vsod_light", 6), ("vsod_dark", 6),
     ],
 )
 def test_control_skin_follows_the_accent_and_ignores_dark_mode(
@@ -457,6 +460,81 @@ def test_list_render_hook_is_gated_to_open_panel_and_preserves_third_party_liste
     assert res["afterOpen"] is True
     assert res["afterClose"] is False
     assert res["afterCloseWithThirdParty"] is True
+
+
+def test_control_art_checks_new_classic_skins_and_missing_tail_fails(options_lua):
+    facts = options_lua.execute(
+        """
+        EEex_Resource_Fetch = function(resref, kind)
+            return resref ~= "BFBCHK6"
+        end
+        BfBot.Theme._controlArt = nil
+        local missingTail = BfBot.Theme.HasControlArt()
+
+        EEex_Resource_Fetch = function() return true end
+        BfBot.Theme._controlArt = nil
+        local present = BfBot.Theme.HasControlArt()
+        return { missingTail = missingTail, present = present }
+        """
+    )
+    assert facts["missingTail"] is False
+    assert facts["present"] is True
+
+
+def test_accent_radio_supports_all_six_schemes_and_syncs_siblings(options_lua):
+    options_lua.execute(
+        """
+        prefs.Theme = "vbg1_dark"
+        BfBot.Theme._LoadFromINI()
+        BfBot.Theme._RegisterOptionsTab()
+        local columns = tabs[1].provider()
+        accentEntries = columns[2]
+        assert(#accentEntries == 6)
+        local option = options.BuffBot_Accent
+        assert(option.workingValue == 6)
+        for idx = 1, 6 do
+            option:_set(idx)
+            assert(BfBot.Theme._GetAccentIndex() == idx)
+            assert(BfBot.Theme._IsDark() == 1)
+            for _, entry in ipairs(accentEntries) do
+                assert(entry.widget.toggleState == (entry.widget.toggleValue == idx))
+            end
+        end
+        """
+    )
+
+
+def test_fresh_install_defaults_to_running_games_classic_ee_palette(options_lua):
+    res = options_lua.execute(
+        """
+        prefs.Theme = nil
+        engine_mode = 1
+        BfBot.Theme._sodDefault = nil
+        EEex_Resource_Fetch = function() return nil end
+        BfBot.Theme._LoadFromINI()
+        local onBg2 = BfBot.Theme._GetAccentName()
+
+        engine_mode = 0
+        BfBot.Theme._sodDefault = nil
+        EEex_Resource_Fetch = function() return nil end
+        BfBot.Theme._LoadFromINI()
+        local onBg1 = BfBot.Theme._GetAccentName()
+
+        BfBot.Theme._sodDefault = nil
+        EEex_Resource_Fetch = function(res) return res == "BDSODMAP" end
+        BfBot.Theme._LoadFromINI()
+        local onSod = BfBot.Theme._GetAccentName()
+
+        prefs.Theme = "sod_dark"
+        BfBot.Theme._LoadFromINI()
+        local saved = BfBot.Theme._GetAccentName() .. "_" .. BfBot.Theme._IsDark()
+        return { onBg2 = onBg2, onBg1 = onBg1, onSod = onSod, saved = saved }
+        """
+    )
+    assert res["onBg2"] == "vbg2"
+    assert res["onBg1"] == "vbg1"
+    assert res["onSod"] == "vsod"
+    assert res["saved"] == "sod_1"
 
 
 def test_options_uistrings_survive_l_en_us_wipe(options_lua):

@@ -41,7 +41,14 @@ CHRIZ_GAME = Path.home() / "Games/Chriz Easy BG"
 DEFAULT_GAME = Path.home() / "CEBG-Tests/BuffBot-Dev/game"
 DEFAULT_PROFILE = Path.home() / "OneDrive/Documents/BuffBot Dev"
 DEFAULT_SAVE = "000000010-BuffBot Clean Baseline"
-THEMES = ("bg2_light", "bg2_dark", "sod_light", "sod_dark", "bg1_light", "bg1_dark")
+THEMES = (
+    "vbg2_light", "vbg2_dark",
+    "vsod_light", "vsod_dark",
+    "vbg1_light", "vbg1_dark",
+    "bg2_light", "bg2_dark",
+    "sod_light", "sod_dark",
+    "bg1_light", "bg1_dark",
+)
 
 # The save is loaded by clicking the game's own buttons; these names must be in
 # the lab's override/UI.MENU (cebg_qa_menu.py in the lab tools adds them).

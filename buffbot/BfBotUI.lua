@@ -1032,7 +1032,7 @@ function BfBot.UI._OnMenusLoaded()
     -- Wrapped in pcall — stores status for later console inspection
     BfBot.UI._borderStatus = "not attempted"
     BfBot.UI._borderOk = false
-    local BORDER_RESREFS = { "BFBOTFR", "BFBOTFR2", "BFBOTFR3", "BFBOTFV2" }
+    local BORDER_RESREFS = { "BFBOTFR", "BFBOTFR2", "BFBOTFR3", "BFBOTFV2", "BFBOTFV1", "BFBOTFVS" }
     local anyOk = false
     local errs = {}
     for _, resref in ipairs(BORDER_RESREFS) do

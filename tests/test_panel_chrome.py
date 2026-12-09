@@ -483,12 +483,12 @@ def test_each_helper_falls_back_to_the_running_games_own_button(
 # runs the other way round -- BG:EE's is blue slate, BG2:EE's is tan -- and
 # reading the mapping off engine art shipped it wrong twice before v1.12.3
 # (#102). The games' identity is the contract; the sidebar is not.
-CONTROL_SKINS = {"sod": 0, "bg2": 2, "bg1": 3, "vbg2": 4}
+CONTROL_SKINS = {"sod": 0, "bg2": 2, "bg1": 3, "vbg2": 4, "vbg1": 5, "vsod": 6}
 
 # True where that skin's art is warm (red > blue above), false where it is
 # cold. The palette that selects a skin has to agree: a warm accent on the
 # grey plates, or a cold one on the red, is the swap this records.
-SKIN_IS_WARM = {0: True, 1: True, 2: False, 3: True, 4: True}
+SKIN_IS_WARM = {0: True, 1: True, 2: False, 3: True, 4: True, 5: True, 6: True}
 
 # The numbered background and border pages, by the look they carry. Measured
 # the same way, off assets/themes: the 991x pages and the FR2 atlas are the
@@ -499,6 +499,8 @@ PARCHMENT_IS_WARM = {
     ("BFBOTBG2", "BFBOTFR2"): False,
     ("BFBOTBG3", "BFBOTFR3"): True,
     ("BFBOTBG", "BFBOTFV2"): True,
+    ("BFBOTBG", "BFBOTFV1"): True,
+    ("BFBOTBG", "BFBOTFVS"): True,
 }
 
 
@@ -740,9 +742,9 @@ def test_search_bar_bam_provides_3_slice_frames_per_skin() -> None:
     raw = (ROOT / "buffbot/visual/BFBSEAR.BAM").read_bytes()
     assert raw[:8] == b"BAM V2  "
     nf, nc, nb, fo, co, bo = struct.unpack_from("<IIIIII", raw, 8)
-    assert nc == 5
-    assert nf == 20
-    assert nb == 20
+    assert nc == 7
+    assert nf == 28
+    assert nb == 28
 
     frames = [struct.unpack_from("<HHhhHH", raw, fo + i * 12) for i in range(nf)]
     cycles = [struct.unpack_from("<HH", raw, co + i * 4) for i in range(nc)]
@@ -754,6 +756,8 @@ def test_search_bar_bam_provides_3_slice_frames_per_skin() -> None:
         (88890, 0),
         (88891, 0),
         (88994, 650),
+        (88995, 650),
+        (88996, 650),
     )):
         count, start = cycles[skin]
         assert count == 4

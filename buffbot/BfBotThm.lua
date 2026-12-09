@@ -291,15 +291,131 @@ BfBot.Theme._palettes = {
         lockInactive = "{152, 136, 114}",
         itemColor    = "{220, 158, 88}",
     },
+    vbg1_light = {
+        btnText      = "{240, 228, 198}",
+        btnTextDim   = "{174, 160, 134}",
+        switchText   = "{255, 222, 96}",
+        predicted    = "{46, 104, 116}",
+        btnTextOff   = "{144, 130, 104}",
+        overlay      = 0,
+        borderResref = "BFBOTFV1",
+        bgResref     = "BFBOTBG",
+        title        = "{44, 28, 12}",
+        text         = "{48, 30, 14}",
+        textMuted    = "{114, 94, 70}",
+        textAccent   = "{36, 78, 156}",
+        grip         = "{116, 94, 66}",
+        headerSub    = "{116, 82, 20}",
+        lockText     = "{142, 108, 64}",
+        spellLocked  = "{98, 66, 18}",
+        pickerSel    = "{255, 248, 152}",
+        pickerOn     = "{228, 220, 202}",
+        pickerOff    = "{144, 136, 122}",
+        qcOff        = "{178, 166, 142}",
+        qcLong       = "{166, 124, 22}",
+        qcAll        = "{186, 60, 28}",
+        lockActive   = "{236, 204, 62}",
+        lockInactive = "{122, 102, 78}",
+        itemColor    = "{180, 102, 30}",
+    },
+    vbg1_dark = {
+        btnText      = "{240, 228, 198}",
+        btnTextDim   = "{174, 160, 134}",
+        switchText   = "{255, 222, 96}",
+        predicted    = "{144, 208, 210}",
+        btnTextOff   = "{144, 130, 104}",
+        overlay      = 174,
+        borderResref = "BFBOTFV1",
+        bgResref     = "BFBOTBG",
+        title        = "{232, 204, 152}",
+        text         = "{216, 198, 168}",
+        textMuted    = "{138, 124, 106}",
+        textAccent   = "{126, 182, 244}",
+        grip         = "{180, 152, 112}",
+        headerSub    = "{220, 182, 102}",
+        lockText     = "{180, 156, 118}",
+        spellLocked  = "{232, 194, 112}",
+        pickerSel    = "{255, 244, 146}",
+        pickerOn     = "{222, 212, 190}",
+        pickerOff    = "{134, 124, 112}",
+        qcOff        = "{162, 146, 116}",
+        qcLong       = "{232, 202, 82}",
+        qcAll        = "{242, 120, 68}",
+        lockActive   = "{252, 222, 92}",
+        lockInactive = "{150, 136, 114}",
+        itemColor    = "{218, 160, 94}",
+    },
+    vsod_light = {
+        btnText      = "{236, 220, 188}",
+        btnTextDim   = "{168, 152, 126}",
+        switchText   = "{255, 206, 86}",
+        predicted    = "{76, 98, 118}",
+        btnTextOff   = "{138, 122, 98}",
+        overlay      = 32,
+        borderResref = "BFBOTFVS",
+        bgResref     = "BFBOTBG",
+        title        = "{42, 24, 12}",
+        text         = "{46, 28, 14}",
+        textMuted    = "{112, 90, 68}",
+        textAccent   = "{164, 54, 24}",
+        grip         = "{118, 92, 64}",
+        headerSub    = "{122, 74, 20}",
+        lockText     = "{146, 106, 62}",
+        spellLocked  = "{102, 64, 18}",
+        pickerSel    = "{255, 240, 142}",
+        pickerOn     = "{224, 212, 192}",
+        pickerOff    = "{138, 128, 116}",
+        qcOff        = "{172, 156, 134}",
+        qcLong       = "{168, 118, 24}",
+        qcAll        = "{190, 58, 26}",
+        lockActive   = "{232, 192, 56}",
+        lockInactive = "{120, 98, 76}",
+        itemColor    = "{178, 94, 30}",
+    },
+    vsod_dark = {
+        btnText      = "{236, 220, 188}",
+        btnTextDim   = "{168, 152, 126}",
+        switchText   = "{255, 206, 86}",
+        predicted    = "{166, 200, 218}",
+        btnTextOff   = "{138, 122, 98}",
+        overlay      = 198,
+        borderResref = "BFBOTFVS",
+        bgResref     = "BFBOTBG",
+        title        = "{238, 194, 124}",
+        text         = "{220, 198, 166}",
+        textMuted    = "{142, 124, 104}",
+        textAccent   = "{244, 156, 76}",
+        grip         = "{184, 148, 106}",
+        headerSub    = "{228, 172, 84}",
+        lockText     = "{184, 152, 112}",
+        spellLocked  = "{236, 186, 102}",
+        pickerSel    = "{255, 240, 140}",
+        pickerOn     = "{222, 208, 184}",
+        pickerOff    = "{134, 122, 108}",
+        qcOff        = "{160, 140, 112}",
+        qcLong       = "{234, 196, 76}",
+        qcAll        = "{244, 118, 66}",
+        lockActive   = "{254, 216, 86}",
+        lockInactive = "{150, 134, 112}",
+        itemColor    = "{222, 154, 84}",
+    },
 }
 
--- The palette an install opens on when it has never chosen one: the warm
--- parchment every install has shown since v1.0. That panel is BG1's leather,
--- so the name followed the art in #102 rather than leaving the default on a
--- name and quietly turning every existing panel blue-teal. It is named once,
--- here, because the pointer below and the INI fallback in _LoadFromINI are
--- two chances to disagree, and they did.
-BfBot.Theme.DEFAULT_PALETTE = "bg1_light"
+-- The canonical fallback palette when no scheme is saved: Warm Classic BG2:EE
+-- on the classic parchment (`BFBOTBG`), while BG1:EE / SoD auto-match via
+-- `_GameDefaultPalette()` on a fresh install.
+BfBot.Theme.DEFAULT_PALETTE = "vbg2_light"
+
+function BfBot.Theme._GameDefaultPalette()
+    if engine_mode == 0 then
+        if BfBot.Theme._sodDefault == nil and type(EEex_Resource_Fetch) == "function" then
+            local ok, found = pcall(EEex_Resource_Fetch, "BDSODMAP", "MOS")
+            if ok then BfBot.Theme._sodDefault = found and true or false end
+        end
+        return BfBot.Theme._sodDefault and "vsod_light" or "vbg1_light"
+    end
+    return BfBot.Theme.DEFAULT_PALETTE
+end
 
 -- Active palette reference.
 BfBot.Theme._active = BfBot.Theme._palettes[BfBot.Theme.DEFAULT_PALETTE]
@@ -689,10 +805,12 @@ end
 function BfBot.Theme._LoadFromINI()
     local name = BfBot.Persist.GetPref("Theme")
     -- Defensive coercion: if the INI accessor returns a non-string for any
-    -- reason, or the install has never chosen a scheme, fall back to the one
-    -- default both this and _active are named from.
+    -- reason, or the install has never chosen a scheme, fall back to the
+    -- running game's Classic EE palette (with DEFAULT_PALETTE as the single
+    -- canonical fallback on BG2/EET/IWD and offline).
     if type(name) ~= "string" or name == "" then
-        name = BfBot.Theme.DEFAULT_PALETTE
+        name = (engine_mode == 0) and BfBot.Theme._GameDefaultPalette()
+            or BfBot.Theme.DEFAULT_PALETTE
     end
     local palette = BfBot.Theme._palettes[name]
     if palette then
@@ -773,10 +891,10 @@ function BfBot.Theme._SetDarkMode(dark)
     BfBot.Theme.Apply(accent .. suffix)
 end
 
---- Returns 1/2/3 for the active accent (BG2 / SOD / BG1).
+--- Returns 1-6 for the active accent (1..3 UI++ BG2/SOD/BG1; 4..6 Classic EE vbg2/vsod/vbg1).
 function BfBot.Theme._GetAccentIndex()
     local accent = BfBot.Theme._GetAccentName()
-    return ({bg2=1, sod=2, bg1=3})[accent] or 1
+    return ({bg2=1, sod=2, bg1=3, vbg2=4, vsod=5, vbg1=6})[accent] or 4
 end
 
 -- ============================================================
@@ -803,7 +921,7 @@ end
 -- and reading the mapping off that shipped it backwards twice (#102).
 -- BuffBot has no IWD palette; its accents map onto the other three.
 function BfBot.Theme.ControlSkin()
-    return ({ sod = 0, bg2 = 2, bg1 = 3, vbg2 = 4 })[BfBot.Theme._GetAccentName()] or 3
+    return ({ sod = 0, bg2 = 2, bg1 = 3, vbg2 = 4, vbg1 = 5, vsod = 6 })[BfBot.Theme._GetAccentName()] or 3
 end
 
 --- True once the control art is confirmed present. Cached: a missing resource
@@ -811,7 +929,9 @@ end
 function BfBot.Theme.HasControlArt()
     if BfBot.Theme._controlArt ~= nil then return BfBot.Theme._controlArt end
     if type(EEex_Resource_Fetch) ~= "function" then return false end
-    for _, resref in ipairs({ "BFBCHK0", "BFBCHK1", "BFBCHK2", "BFBCHK3", "BFBCHK4", "BFBGLYPH" }) do
+    for _, resref in ipairs({
+        "BFBCHK0", "BFBCHK1", "BFBCHK2", "BFBCHK3", "BFBCHK4", "BFBCHK5", "BFBCHK6", "BFBGLYPH",
+    }) do
         local ok, found = pcall(EEex_Resource_Fetch, resref, "BAM")
         if not ok then return false end
         if not found then
@@ -858,10 +978,10 @@ function BfBot.Theme.ButtonBam()
     return engine_mode == 2 and "GUIBUTMT" or "GUIOSTUL"
 end
 
---- Set the accent by index (1=BG2, 2=SOD, 3=BG1) preserving dark/light.
--- Out-of-range / non-numeric input falls back to BG2.
+--- Set the accent by index (1-3 UI++ BG2/SOD/BG1; 4-6 Classic EE BG2/SOD/BG1) preserving dark/light.
+-- Out-of-range / non-numeric input falls back to Classic EE BG2.
 function BfBot.Theme._SetAccent(idx)
-    local accent = ({[1]="bg2", [2]="sod", [3]="bg1"})[idx] or "bg2"
+    local accent = ({[1]="bg2", [2]="sod", [3]="bg1", [4]="vbg2", [5]="vsod", [6]="vbg1"})[idx] or "vbg2"
     local suffix = (BfBot.Theme._IsDark() == 1) and "_dark" or "_light"
     BfBot.Theme.Apply(accent .. suffix)
 end
@@ -897,6 +1017,9 @@ local function _populateUiStrings()
     uiStrings.BuffBot_Accent_BG2 = BfBot.L10N.Get("options.color_scheme_bg2")
     uiStrings.BuffBot_Accent_SOD = BfBot.L10N.Get("options.color_scheme_sod")
     uiStrings.BuffBot_Accent_BG1 = BfBot.L10N.Get("options.color_scheme_bg1")
+    uiStrings.BuffBot_Accent_VBG2 = BfBot.L10N.Get("options.color_scheme_vbg2")
+    uiStrings.BuffBot_Accent_VSOD = BfBot.L10N.Get("options.color_scheme_vsod")
+    uiStrings.BuffBot_Accent_VBG1 = BfBot.L10N.Get("options.color_scheme_vbg1")
     uiStrings.BuffBot_TextSize = BfBot.L10N.Get("options.text_size")
     uiStrings.BuffBot_TextSize_Desc = BfBot.L10N.Get("options.text_size_description")
     uiStrings.BuffBot_TextSize_Small = BfBot.L10N.Get("options.text_size_small")
@@ -1002,15 +1125,15 @@ function BfBot.Theme._RegisterOptionsTab()
         ["storage"]  = DarkBridge.new(),
     }))
 
-    -- Color Scheme (3-way radio: 1=BG2, 2=SOD, 3=BG1)
+    -- Color Scheme (6-way radio: 4..6 Classic EE vbg2/vsod/vbg1, 1..3 UI++ bg2/sod/bg1)
     local AccentBridge = _makeBridgeStorage(
         function() return BfBot.Theme._GetAccentIndex() end,
         function(v) BfBot.Theme._SetAccent(v) end
     )
     EEex_Options_Register("BuffBot_Accent", EEex_Options_Option.new({
-        ["default"]  = 1,
+        ["default"]  = 4,
         ["type"]     = EEex_Options_ToggleType.new(),
-        ["accessor"] = EEex_Options_ClampedAccessor.new({ ["min"] = 1, ["max"] = 3 }),
+        ["accessor"] = EEex_Options_ClampedAccessor.new({ ["min"] = 1, ["max"] = 6 }),
         ["storage"]  = AccentBridge.new(),
     }))
 
@@ -1068,6 +1191,33 @@ function BfBot.Theme._RegisterOptionsTab()
     local accentEntries = {
         EEex_Options_DisplayEntry.new({
             ["optionID"]    = "BuffBot_Accent",
+            ["label"]       = "BuffBot_Accent_VBG2",
+            ["description"] = "BuffBot_Accent_Desc",
+            ["widget"]      = EEex_Options_ToggleWidget.new({
+                ["toggleValue"]       = 4,
+                ["disallowToggleOff"] = true,
+            }),
+        }),
+        EEex_Options_DisplayEntry.new({
+            ["optionID"]    = "BuffBot_Accent",
+            ["label"]       = "BuffBot_Accent_VBG1",
+            ["description"] = "BuffBot_Accent_Desc",
+            ["widget"]      = EEex_Options_ToggleWidget.new({
+                ["toggleValue"]       = 6,
+                ["disallowToggleOff"] = true,
+            }),
+        }),
+        EEex_Options_DisplayEntry.new({
+            ["optionID"]    = "BuffBot_Accent",
+            ["label"]       = "BuffBot_Accent_VSOD",
+            ["description"] = "BuffBot_Accent_Desc",
+            ["widget"]      = EEex_Options_ToggleWidget.new({
+                ["toggleValue"]       = 5,
+                ["disallowToggleOff"] = true,
+            }),
+        }),
+        EEex_Options_DisplayEntry.new({
+            ["optionID"]    = "BuffBot_Accent",
             ["label"]       = "BuffBot_Accent_BG2",
             ["description"] = "BuffBot_Accent_Desc",
             ["widget"]      = EEex_Options_ToggleWidget.new({
@@ -1077,19 +1227,19 @@ function BfBot.Theme._RegisterOptionsTab()
         }),
         EEex_Options_DisplayEntry.new({
             ["optionID"]    = "BuffBot_Accent",
-            ["label"]       = "BuffBot_Accent_SOD",
+            ["label"]       = "BuffBot_Accent_BG1",
             ["description"] = "BuffBot_Accent_Desc",
             ["widget"]      = EEex_Options_ToggleWidget.new({
-                ["toggleValue"]       = 2,
+                ["toggleValue"]       = 3,
                 ["disallowToggleOff"] = true,
             }),
         }),
         EEex_Options_DisplayEntry.new({
             ["optionID"]    = "BuffBot_Accent",
-            ["label"]       = "BuffBot_Accent_BG1",
+            ["label"]       = "BuffBot_Accent_SOD",
             ["description"] = "BuffBot_Accent_Desc",
             ["widget"]      = EEex_Options_ToggleWidget.new({
-                ["toggleValue"]       = 3,
+                ["toggleValue"]       = 2,
                 ["disallowToggleOff"] = true,
             }),
         }),

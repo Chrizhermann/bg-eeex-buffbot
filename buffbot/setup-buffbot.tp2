@@ -409,12 +409,14 @@ COPY ~buffbot/MOS9921.PVRZ~ ~override~
 COPY ~buffbot/MOS9922.PVRZ~ ~override~
 COPY ~buffbot/MOS9923.PVRZ~ ~override~
 COPY ~buffbot/BFBOTFR3.PVRZ~ ~override~
-// Warm Vanilla BG2 prototype border
+// Classic EE borders (BG2, BG1, SoD)
 COPY ~buffbot/BFBOTFV2.PVRZ~ ~override~
+COPY ~buffbot/BFBOTFV1.PVRZ~ ~override~
+COPY ~buffbot/BFBOTFVS.PVRZ~ ~override~
 
 // ---- Themed control art (checkboxes, tabs, plates, scrollbar, glyphs) ----
 // BFB*.BAM are BAM V2, so their pixels live in the numbered PVRZ pages beside
-// them (88809-88993). Copying the folder keeps the BAMs and their pages
+// them (88809-88996). Copying the folder keeps the BAMs and their pages
 // together; see ATTRIBUTION.md for the artwork's terms.
 COPY ~buffbot/visual~ ~override~
 
