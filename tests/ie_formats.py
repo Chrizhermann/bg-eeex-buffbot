@@ -112,7 +112,7 @@ def tree_hashes(root: Path, relative_paths: Iterable[str | Path]) -> dict[str, s
 # as a difference instead of silently shipping or going missing.
 VISUAL_BAM_NAMES = (
     "BFBACT.BAM", "BFBARROW.BAM", "BFBCAST.BAM",
-    "BFBCHK0.BAM", "BFBCHK1.BAM", "BFBCHK2.BAM", "BFBCHK3.BAM",
+    "BFBCHK0.BAM", "BFBCHK1.BAM", "BFBCHK2.BAM", "BFBCHK3.BAM", "BFBCHK4.BAM",
     "BFBCLOSE.BAM", "BFBCORN.BAM", "BFBGLYPH.BAM", "BFBPLAT.BAM",
     "BFBRAH.BAM", "BFBRAV.BAM", "BFBSCRL.BAM", "BFBSEAR.BAM",
     "BFBSLOT.BAM", "BFBTAB.BAM", "BFBWELL.BAM",

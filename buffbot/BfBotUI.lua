@@ -1032,7 +1032,7 @@ function BfBot.UI._OnMenusLoaded()
     -- Wrapped in pcall — stores status for later console inspection
     BfBot.UI._borderStatus = "not attempted"
     BfBot.UI._borderOk = false
-    local BORDER_RESREFS = { "BFBOTFR", "BFBOTFR2", "BFBOTFR3" }
+    local BORDER_RESREFS = { "BFBOTFR", "BFBOTFR2", "BFBOTFR3", "BFBOTFV2" }
     local anyOk = false
     local errs = {}
     for _, resref in ipairs(BORDER_RESREFS) do
@@ -1179,6 +1179,17 @@ function BfBot.UI._CloseActionbarBtn()
     end
     BfBot.UI._CloseQuickMenu()
     Infinity_PopMenu("BUFFBOT_ACTIONBAR")
+end
+
+--- Actionbar icon cycle matching the running game's HUD stone:
+--- 0 = BG1 cool blue-grey stone, 1 = BG2/EET/IWD warm sandstone, 2 = SoD dark iron.
+function BfBot.UI._HudButtonSeq()
+    if engine_mode == 1 or engine_mode == 2 then return 1 end
+    if BfBot.UI._sodHud == nil and type(EEex_Resource_Fetch) == "function" then
+        local ok, found = pcall(EEex_Resource_Fetch, "BDSODMAP", "MOS")
+        if ok then BfBot.UI._sodHud = found and true or false end
+    end
+    return BfBot.UI._sodHud and 2 or 0
 end
 
 function BfBot.UI._ActionbarVisible()

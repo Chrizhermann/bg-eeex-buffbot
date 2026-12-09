@@ -237,6 +237,60 @@ BfBot.Theme._palettes = {
         lockInactive = "{150, 135, 115}",
         itemColor    = "{198, 142, 95}",
     },
+    vbg2_light = {
+        btnText      = "{238, 224, 192}",
+        btnTextDim   = "{172, 158, 132}",
+        switchText   = "{255, 216, 92}",
+        predicted    = "{56, 112, 98}",
+        btnTextOff   = "{142, 128, 102}",
+        overlay      = 16,
+        borderResref = "BFBOTFV2",
+        bgResref     = "BFBOTBG",
+        title        = "{46, 26, 10}",
+        text         = "{50, 30, 12}",
+        textMuted    = "{116, 94, 68}",
+        textAccent   = "{148, 56, 24}",
+        grip         = "{122, 96, 62}",
+        headerSub    = "{118, 78, 18}",
+        lockText     = "{144, 112, 72}",
+        spellLocked  = "{104, 70, 18}",
+        pickerSel    = "{255, 244, 148}",
+        pickerOn     = "{226, 216, 196}",
+        pickerOff    = "{142, 132, 118}",
+        qcOff        = "{176, 162, 138}",
+        qcLong       = "{168, 124, 22}",
+        qcAll        = "{188, 62, 28}",
+        lockActive   = "{232, 198, 58}",
+        lockInactive = "{122, 102, 78}",
+        itemColor    = "{176, 98, 28}",
+    },
+    vbg2_dark = {
+        btnText      = "{238, 224, 192}",
+        btnTextDim   = "{172, 158, 132}",
+        switchText   = "{255, 216, 92}",
+        predicted    = "{154, 210, 192}",
+        btnTextOff   = "{142, 128, 102}",
+        overlay      = 182,
+        borderResref = "BFBOTFV2",
+        bgResref     = "BFBOTBG",
+        title        = "{236, 202, 136}",
+        text         = "{222, 202, 168}",
+        textMuted    = "{144, 128, 106}",
+        textAccent   = "{242, 178, 88}",
+        grip         = "{186, 154, 108}",
+        headerSub    = "{224, 182, 96}",
+        lockText     = "{182, 156, 116}",
+        spellLocked  = "{234, 192, 108}",
+        pickerSel    = "{255, 242, 142}",
+        pickerOn     = "{224, 210, 186}",
+        pickerOff    = "{136, 124, 110}",
+        qcOff        = "{162, 144, 114}",
+        qcLong       = "{232, 200, 78}",
+        qcAll        = "{242, 120, 68}",
+        lockActive   = "{252, 220, 88}",
+        lockInactive = "{152, 136, 114}",
+        itemColor    = "{220, 158, 88}",
+    },
 }
 
 -- The palette an install opens on when it has never chosen one: the warm
@@ -749,7 +803,7 @@ end
 -- and reading the mapping off that shipped it backwards twice (#102).
 -- BuffBot has no IWD palette; its accents map onto the other three.
 function BfBot.Theme.ControlSkin()
-    return ({ sod = 0, bg2 = 2, bg1 = 3 })[BfBot.Theme._GetAccentName()] or 3
+    return ({ sod = 0, bg2 = 2, bg1 = 3, vbg2 = 4 })[BfBot.Theme._GetAccentName()] or 3
 end
 
 --- True once the control art is confirmed present. Cached: a missing resource
@@ -757,7 +811,7 @@ end
 function BfBot.Theme.HasControlArt()
     if BfBot.Theme._controlArt ~= nil then return BfBot.Theme._controlArt end
     if type(EEex_Resource_Fetch) ~= "function" then return false end
-    for _, resref in ipairs({ "BFBCHK0", "BFBCHK1", "BFBCHK2", "BFBCHK3", "BFBGLYPH" }) do
+    for _, resref in ipairs({ "BFBCHK0", "BFBCHK1", "BFBCHK2", "BFBCHK3", "BFBCHK4", "BFBGLYPH" }) do
         local ok, found = pcall(EEex_Resource_Fetch, resref, "BAM")
         if not ok then return false end
         if not found then

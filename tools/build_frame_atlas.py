@@ -54,6 +54,7 @@ ATLASES = {
     "bg1": ("BFBOTFR", 3),
     "bg2": ("BFBOTFR2", 2),
     "sod": ("BFBOTFR3", 0),
+    "vbg2": ("BFBOTFV2", 4),
 }
 
 ATLAS_W, ATLAS_H = 256, 128

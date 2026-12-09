@@ -42,6 +42,7 @@ BUFFBOT_RELEASE_FILES = {
     "buffbot/BFBOTFR.PVRZ",
     "buffbot/BFBOTFR2.PVRZ",
     "buffbot/BFBOTFR3.PVRZ",
+    "buffbot/BFBOTFV2.PVRZ",
     "buffbot/BfBot5e.lua",
     "buffbot/BfBotCls.lua",
     "buffbot/BfBotCor.lua",

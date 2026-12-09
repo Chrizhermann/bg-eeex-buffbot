@@ -91,7 +91,7 @@ def lua() -> LuaRuntime:
     # theme and UI modules would drag in the engine's menu globals.
     for source, names in (
         (THEME_SOURCE, ("HasChromeArt", "ControlSkin", "ButtonBam")),
-        (UI_SOURCE, ("_PlateBam", "_TabBam", "_CastBam", "_ChromeSeq", "_TabFrame", "_IsHeld", "_ChromeFrame", "_SearchTextColor")),
+        (UI_SOURCE, ("_PlateBam", "_TabBam", "_CastBam", "_ChromeSeq", "_TabFrame", "_IsHeld", "_ChromeFrame", "_SearchTextColor", "_HudButtonSeq")),
     ):
         for name in names:
             pattern = re.compile(
@@ -130,7 +130,33 @@ def test_the_hud_toggle_keeps_its_own_actionbar_icon():
     """It is excluded from every rule above, so pin what it actually is."""
     body = dict(buttons())["bbHudButton"]
     assert 'bam       "BFBOTAB"' in body
+    assert 'sequence lua "BfBot.UI._HudButtonSeq()"' in body
     assert 'frame lua "buffbot_btnFrame"' in body
+
+
+def test_hud_button_bam_has_three_game_matched_54x54_cycles() -> None:
+    """BFBOTAB.BAM carries 3 cycles (0=BG1, 1=BG2/IWD, 2=SoD) x 2 frames at 54x54."""
+    raw = (ROOT / "buffbot/BFBOTAB.BAM").read_bytes()
+    assert raw[:8] == b"BAM V1  "
+    nf, nc, _tr, fo, _po, _lo = struct.unpack_from("<HBBIII", raw, 8)
+    assert (nf, nc) == (6, 3)
+    for i in range(nf):
+        w, h, _, _, _ = struct.unpack_from("<HHhhI", raw, fo + i * 12)
+        assert (w, h) == (54, 54), i
+    co = fo + nf * 12
+    cycles = [struct.unpack_from("<HH", raw, co + c * 4) for c in range(nc)]
+    assert cycles == [(2, 0), (2, 2), (2, 4)]
+
+
+def test_hud_button_seq_follows_the_running_game(lua) -> None:
+    lua.execute("BfBot.UI._sodHud = nil; engine_mode = 1")
+    assert lua.eval("BfBot.UI._HudButtonSeq()") == 1
+    lua.execute("engine_mode = 2")
+    assert lua.eval("BfBot.UI._HudButtonSeq()") == 1
+    lua.execute("engine_mode = 0; TestResources = {}; BfBot.UI._sodHud = nil")
+    assert lua.eval("BfBot.UI._HudButtonSeq()") == 0
+    lua.execute("TestResources = { BDSODMAP = true }; BfBot.UI._sodHud = nil")
+    assert lua.eval("BfBot.UI._HudButtonSeq()") == 2
 
 
 def test_every_button_with_art_picks_it_through_a_helper():
@@ -457,12 +483,12 @@ def test_each_helper_falls_back_to_the_running_games_own_button(
 # runs the other way round -- BG:EE's is blue slate, BG2:EE's is tan -- and
 # reading the mapping off engine art shipped it wrong twice before v1.12.3
 # (#102). The games' identity is the contract; the sidebar is not.
-CONTROL_SKINS = {"sod": 0, "bg2": 2, "bg1": 3}
+CONTROL_SKINS = {"sod": 0, "bg2": 2, "bg1": 3, "vbg2": 4}
 
 # True where that skin's art is warm (red > blue above), false where it is
 # cold. The palette that selects a skin has to agree: a warm accent on the
 # grey plates, or a cold one on the red, is the swap this records.
-SKIN_IS_WARM = {0: True, 1: True, 2: False, 3: True}
+SKIN_IS_WARM = {0: True, 1: True, 2: False, 3: True, 4: True}
 
 # The numbered background and border pages, by the look they carry. Measured
 # the same way, off assets/themes: the 991x pages and the FR2 atlas are the
@@ -472,6 +498,7 @@ PARCHMENT_IS_WARM = {
     ("BFBOTBG", "BFBOTFR"): True,
     ("BFBOTBG2", "BFBOTFR2"): False,
     ("BFBOTBG3", "BFBOTFR3"): True,
+    ("BFBOTBG", "BFBOTFV2"): True,
 }
 
 
@@ -713,15 +740,21 @@ def test_search_bar_bam_provides_3_slice_frames_per_skin() -> None:
     raw = (ROOT / "buffbot/visual/BFBSEAR.BAM").read_bytes()
     assert raw[:8] == b"BAM V2  "
     nf, nc, nb, fo, co, bo = struct.unpack_from("<IIIIII", raw, 8)
-    assert nc == 4
-    assert nf == 16
-    assert nb == 16
+    assert nc == 5
+    assert nf == 20
+    assert nb == 20
 
     frames = [struct.unpack_from("<HHhhHH", raw, fo + i * 12) for i in range(nf)]
     cycles = [struct.unpack_from("<HH", raw, co + i * 4) for i in range(nc)]
     blocks = [struct.unpack_from("<IIIIIII", raw, bo + i * 28) for i in range(nb)]
 
-    for skin, page in enumerate((88888, 88889, 88890, 88891)):
+    for skin, (page, sy) in enumerate((
+        (88888, 0),
+        (88889, 0),
+        (88890, 0),
+        (88891, 0),
+        (88994, 650),
+    )):
         count, start = cycles[skin]
         assert count == 4
         full_w, full_h, _, _, b0, bc0 = frames[start]
@@ -737,10 +770,10 @@ def test_search_bar_bam_provides_3_slice_frames_per_skin() -> None:
         assert abs((left_w / left_h) - (30 / 26)) < 0.01
         assert abs((right_w / right_h) - (26 / 26)) < 0.01
 
-        assert blocks[b0] == (page, 0, 0, full_w, full_h, 0, 0)
-        assert blocks[b1] == (page, 0, 0, left_w, full_h, 0, 0)
-        assert blocks[b2] == (page, left_w, 0, mid_w, full_h, 0, 0)
-        assert blocks[b3] == (page, left_w + mid_w, 0, right_w, full_h, 0, 0)
+        assert blocks[b0] == (page, 0, sy, full_w, full_h, 0, 0)
+        assert blocks[b1] == (page, 0, sy, left_w, full_h, 0, 0)
+        assert blocks[b2] == (page, left_w, sy, mid_w, full_h, 0, 0)
+        assert blocks[b3] == (page, left_w + mid_w, sy, right_w, full_h, 0, 0)
 
 
 def test_menu_renders_search_bar_as_three_slices_behind_edit() -> None:
