@@ -17,9 +17,9 @@ order, then buffs the entire party in parallel.
 
 [![BuffBot Showcase](https://img.youtube.com/vi/9fjnUKG1tfQ/maxresdefault.jpg)](https://www.youtube.com/watch?v=9fjnUKG1tfQ)
 
-| BG2 Dark Theme | BG1 Light Parchment Theme |
+| Classic BG2 Dark Theme | Classic BG2 Light Parchment Theme |
 |---|---|
-| ![BuffBot BG2 Dark Panel](docs/images/buffbot-panel.png) | ![BuffBot BG1 Light Panel](docs/images/buffbot-theme-light.png) |
+| ![BuffBot Classic BG2 Dark Panel](docs/images/buffbot-panel.png) | ![BuffBot Classic BG2 Light Panel](docs/images/buffbot-theme-light.png) |
 
 ### Features
 
@@ -37,8 +37,11 @@ order, then buffs the entire party in parallel.
   **Quick Cast** (`Off` / `Long` / `All`) with Improved Alacrity.
 - **Smart active-buff handling:** Automatically skips active buffs, refreshes buffs
   about to expire (**Refresh Low**), or forces re-casts (**Force All**).
-- **Flexible control & 9 languages:** R1–R5 repeat counts, priority ordering, row
-  locks, manual **Add Spell/Item** override, subwindow variant pre-selection,
+- **Flexible control, themes & 9 languages:** 6 color schemes (Classic Enhanced
+  Edition BG1, SoD, and BG2 skins plus 3 modern UI++ palettes, each with Light
+  and Dark mode, auto-matched on first launch) and game-matched HUD button,
+  R1–R5 repeat counts, priority ordering, row locks, manual **Add Spell/Item**
+  override, subwindow variant pre-selection,
   experimental [5E Spellcasting](https://github.com/UnearthedArcana/5E_spellcasting)
   support, and 9 UI languages.
 

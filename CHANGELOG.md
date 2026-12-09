@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.17.0 (2026-12-10) — Classic Enhanced Edition UI themes, game-matched HUD button & unstretched 3-slice search bar
+
+### Added
+- **Classic Enhanced Edition UI themes (`BfBotThm.lua`, `BfBotLoc.lua`, `BFBOTFV1.PVRZ`, `BFBOTFV2.PVRZ`, `BFBOTFVS.PVRZ`, `BFBCHK4–6.BAM`, `MOS88994–88996.PVRZ`):** Added Classic EE light and dark palettes matching vanilla BG2:EE (`vbg2_light` / `vbg2_dark`: warm sandstone, crimson ruby corner bosses, bronze/gold tooled-leather plates), BG1:EE (`vbg1_light` / `vbg1_dark`: cool blue-grey chiselled granite, sapphire corner bosses, walnut-brown leather & hammered gold rims), and Siege of Dragonspear (`vsod_light` / `vsod_dark`: dark forged dragon-iron, ember cabochons, smoked-charcoal leather & burnished bronze rims). Fresh installs with no saved `[BuffBot] Theme` automatically match the running game (`BG2:EE`/`EET`/`IWD:EE` -> `vbg2_light`, `BG1:EE` -> `vbg1_light`, `SoD` -> `vsod_light`) while keeping existing INI preferences untouched, and all 6 color schemes are selectable across all 9 UI languages under **EEex Options → BuffBot → Color Scheme**.
+- **Game-matched HUD actionbar button (`BFBOTAB.BAM`, `BfBotUI.lua`):** Rebuilt `BFBOTAB.BAM` (`54×54`, 3 cycles × 2 frames) docked at `52×52` next to `WORLD_ACTIONBAR` so the button automatically matches BG1 cool granite, BG2/EET/IWD warm sandstone & bronze, or SoD dark iron, with the native orange-red active ring.
+
+### Fixed
+- **Unstretched 3-slice search bar (`BFBSEAR.BAM`, `BuffBot.menu`, `BfBotUI.lua`):** Split the search bar into fixed left/right caps and a stretchable center span so the magnifying glass stays round across variable window widths, typed search text starts to the right of the lens, and `_SearchTextColor()` keeps query text crisp over the dark search well in light themes.
+
+### Tested
+- Automated: 2,188 offline tests.
+- Live: the headless in-game suite (`BfBot.Test.RunAll()`) and 6 live OpenGL theme captures in a BG2:EE 2.7.3.0 lab with EEex 1.3.1, all 30 phases passed and none failed. Live BG:EE/SoD and IWD:EE runtime engine switching was verified offline rather than in separate engine labs.
+
 ## v1.16.4 (2026-12-09) — gate per-frame list render hook & persist EEex Options strings
 
 ### Fixed

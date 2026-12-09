@@ -1128,14 +1128,28 @@ def test_release_changelog_records_final_automated_and_live_boundaries():
     flat = " ".join(current_normalized.split())
 
     assert current_release.startswith(
-        "v1.16.4 (2026-12-09) — gate per-frame list render hook & persist "
-        "EEex Options strings"
+        "v1.17.0 (2026-12-10) — Classic Enhanced Edition UI themes, "
+        "game-matched HUD button & unstretched 3-slice search bar"
     )
-    assert "beforelistrenderingitem_enabled" in flat
-    assert "buffbot_main" in flat
-    assert "automated: 2,139 offline tests" in flat
+    assert "bfbotfv2" in flat
+    assert "bfbotab" in flat
+    assert "3-slice" in flat
+    assert "automated: 2,188 offline tests" in flat
     assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in flat
-    assert "alternate engine builds and full multiplayer tcp gameplay were not run" in flat
+    assert "all 30 phases passed and none failed" in flat
+    assert "verified offline rather than in separate engine labs" in flat
+
+    fps_release = " ".join(
+        source.split("\n## v1.16.4 (2026-12-09)", 1)[1]
+        .split("\n## ", 1)[0].casefold().split())
+    assert fps_release.startswith(
+        "— gate per-frame list render hook & persist eeex options strings"
+    )
+    assert "beforelistrenderingitem_enabled" in fps_release
+    assert "buffbot_main" in fps_release
+    assert "automated: 2,139 offline tests" in fps_release
+    assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in fps_release
+    assert "alternate engine builds and full multiplayer tcp gameplay were not run" in fps_release
 
     mp_guest_release = " ".join(
         source.split("\n## v1.16.3 (2026-12-09)", 1)[1]
