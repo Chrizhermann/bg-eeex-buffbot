@@ -2853,6 +2853,11 @@ function BfBot.Persist.BuildQueueForSummon(summonEntry, presetIdx)
             { name = summonEntry.name, oid = summonEntry.oid }
     end
 
+    if not BfBot.Persist._SummonPassesMpRule(summonEntry) then
+        return nil, "reason.queue.not_locally_controlled",
+            { name = summonEntry.name }
+    end
+
     -- Fresh scan (same invalidate-then-scan the party builders do)
     BfBot.Scan.Invalidate(sprite)
     local ok, castable, _ = pcall(BfBot.Scan.GetCastableSpells, sprite)

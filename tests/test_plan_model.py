@@ -2021,3 +2021,57 @@ def test_a_future_that_is_not_a_clone_is_not_a_clone(
                                       resource = "PLANETAR" } },
         })
     """) is None
+
+
+def test_import_legacy_skips_remote_controlled_casters_while_keeping_them_as_recipients(
+        legacy: LuaRuntime) -> None:
+    """In MP, host-saved spells on unassigned slots must not become false
+    'unavailable' warnings or mutable owners on guests, while teammates remain
+    valid targets for locally controlled casters."""
+    legacy.execute(
+        """
+        snap = TestSnapshot({
+            actors = {
+                { key = "host", name = "HostPC" },
+                { key = "guest", name = "GuestMage" },
+            },
+            groups = {
+                { key = "spl:SPWI305", name = "Haste", resref = "SPWI305",
+                  sources = {
+                      { actor = "guest", pool = "g:SPWI305", uses = 1, duration = 60 },
+                  } },
+            },
+        })
+        snap.actors["host"].controlled = false
+        snap.actors["guest"].controlled = true
+        -- Host has a stale missing spell and an active spell; Guest targets Host
+        snap.order[1].rows = {}
+        snap.order[2].rows = {
+            SPWI305 = { kind = "spl", resref = "SPWI305", isAoE = 0 },
+        }
+        TestLegacy({
+            _slots = { ["HostPC"] = 0, ["GuestMage"] = 1 },
+            [1] = { config = { v = 10, presets = { [1] = { spells = {
+                GONE_HOST_SPL = { kind = "spl", on = 1, tgt = "s", pri = 1 },
+            } } } } },
+            [2] = { config = { v = 10, presets = { [1] = { spells = {
+                SPWI305 = { kind = "spl", on = 1, tgt = "HostPC", pri = 1 },
+            } } } } },
+        })
+        requests, reason = BfBot.Plan.ImportLegacy(snap, 1)
+        local flat = BfBot.Plan.ExpandRequests(requests)
+        local assignment = BfBot.Plan.Assign(snap, flat)
+        local lines = BfBot.Plan.ByGroup(snap, assignment)
+        assignedCount = 0
+        for _, line in ipairs(lines) do
+            if line.key == "spl:SPWI305" then
+                assignedCount = line.planned
+            end
+        end
+        """
+    )
+    assert legacy.eval("reason == nil") is True
+    assert legacy.eval("#requests") == 1
+    assert legacy.eval("requests[1].source") == "guest"
+    assert legacy.eval("requests[1].target") == "host"
+    assert legacy.eval("assignedCount") == 1

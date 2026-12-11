@@ -540,3 +540,214 @@ def test_sandboxed_parser_rejects_binary_and_malicious_globals(tmp_path: Path) -
     assert(type(parsed) == "table" and err == nil)
     assert(T_Pwned == nil)
     """)
+
+
+def _load_plan_and_summon(lua: LuaRuntime) -> None:
+    lua.execute(r"""
+    BfBot._GetDeathVar = function(sprite) return sprite and sprite.m_scriptName or "" end
+    BfBot.Exec._IsAlive = function() return true end
+    BfBot.Scan._SummonIdentity = function(entry)
+        if entry and entry.kind == "clone" then
+            return "clone:" .. tostring(entry.ownerName or "?")
+        end
+        return "summon"
+    end
+    """)
+    for name in ("BfBotPln", "BfBotSum"):
+        lua.execute((ROOT / f"buffbot/{name}.lua").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("role", ["host", "guest"])
+def test_unassigned_character_tab_is_read_only_and_keeps_targets_available(
+    tmp_path: Path, role: str
+) -> None:
+    lua = build_mp_world(tmp_path)
+    _load_plan_and_summon(lua)
+    if role == "host":
+        lua.execute("T_Network.m_bIsHost = 1; T_Network.m_idLocalPlayer = 1")
+        remote_slot, local_slot = 1, 0
+    else:
+        lua.execute("T_Network.m_bIsHost = 0; T_Network.m_idLocalPlayer = 2")
+        remote_slot, local_slot = 0, 1
+
+    lua.execute(f"""
+    T_Ctrl = {{ [0] = 1, [1] = 2 }}
+    local host = T_AddMember(0, 0, "HostPC", "")
+    local guest = T_AddMember(1, 1, "GuestMage", "GMAGE")
+    for _, s in ipairs({{ host, guest }}) do
+        s.m_typeAI = {{ m_Class = 1 }}
+    end
+    local remoteSprite = T_Party[{remote_slot}]
+    local localSprite = T_Party[{local_slot}]
+    EEex_GetUDAux(remoteSprite)[BfBot.Persist._KEY] = nil
+
+    BfBot.UI._view = "party"
+    BfBot.UI._perspective = "caster"
+    buffbot_isOpen = true
+    BfBot.UI._charSlot = {remote_slot}
+    BfBot.UI._RefreshState()
+    """)
+
+    # Remote tab shows empty spell list + localized lock banner, dimmed tab color, and never dirties UDAux
+    assert lua.eval("#buffbot_spellTable") == 0
+    assert lua.eval("BfBot.UI._currentCasterEditable") is False
+    assert lua.eval("BfBot.UI._IsRemoteCasterLocked()") is True
+    assert lua.eval("BfBot.UI._SearchFoundNothing()") is False
+    assert lua.eval("BfBot.UI._CanEditCurrentCaster()") is False
+    assert lua.eval("BfBot.UI._CanCast()") is False
+    assert lua.eval(f"BfBot.UI._CharTabColor({remote_slot}) == BfBot.UI._T('btnTextOff')") is True
+    assert lua.eval(f"BfBot.UI._CharTabColor({local_slot}) == BfBot.UI._T('btnText')") is True
+    assert "another player" in lua.eval(f"BfBot.UI._CharTabTooltip({remote_slot})")
+    assert lua.eval(f"BfBot.UI._CharTabTooltip({local_slot})") == ""
+    assert lua.eval(f"EEex_GetUDAux(T_Party[{remote_slot}])[BfBot.Persist._KEY] == nil") is True
+
+    # Recipient view keeps all character tab colors normal and tooltips clear
+    lua.execute('BfBot.UI._perspective = "recipient"')
+    assert lua.eval(f"BfBot.UI._CharTabColor({remote_slot}) == BfBot.UI._T('btnText')") is True
+    assert lua.eval(f"BfBot.UI._CharTabTooltip({remote_slot})") == ""
+    lua.execute('BfBot.UI._perspective = "caster"')
+
+    # Guarded UI mutation attempts on remote slot refuse cleanly without creating UDAux config
+    lua.execute(f"""
+    T_Out = {{}}
+    buffbot_spellTable = {{ {{ resref = "SPWI305", on = 0, rep = 1, kind = "spl",
+        variants = {{ {{ resref = "SPWI305A", name = "VarA" }} }} }} }}
+    buffbot_selectedRow = 1
+    BfBot.UI.ToggleSpell(1)
+    BfBot.UI.StepSelectedRepeat(1)
+    BfBot.UI.OpenTargets(1)
+    BfBot.UI.OpenSpellPicker()
+    BfBot.UI.AddPickedSpell()
+    BfBot.UI.ExcludeSelected()
+    BfBot.UI.OpenVariants(1)
+    BfBot.UI.ToggleLock(1)
+    BfBot.UI.ExportConfig()
+    BfBot.UI.OpenImportPicker()
+    buffbot_importList = {{ {{ name = "x", filename = "x.lua" }} }}
+    buffbot_importSelected = 1
+    BfBot.UI.ImportSelected()
+    assert(EEex_GetUDAux(T_Party[{remote_slot}])[BfBot.Persist._KEY] == nil)
+    assert(#T_Out >= 8)
+    """)
+
+    # Switching to locally controlled caster keeps ALL party members as selectable targets
+    lua.execute(f"""
+    BfBot.UI._charSlot = {local_slot}
+    BfBot.UI._RefreshState()
+    local rowIdx = nil
+    for i, r in ipairs(buffbot_spellTable) do
+        if r.resref == "SPWI305" then rowIdx = i break end
+    end
+    assert(rowIdx ~= nil)
+    BfBot.UI.OpenTargets(rowIdx)
+    """)
+    picker_names = list(lua.eval("buffbot_pickerOrder").values())
+    assert "HostPC" in picker_names
+    assert "GuestMage" in picker_names
+
+
+def test_mp_open_and_arbitration_auto_select_and_refresh_control(tmp_path: Path) -> None:
+    lua = build_mp_world(tmp_path)
+    # Host initially lost Slot 0 to Guest in Arbitration; _OnOpen must jump to Slot 1
+    lua.execute(r"""
+    T_Network.m_bIsHost = 1
+    T_Network.m_idLocalPlayer = 1
+    T_Ctrl = { [0] = 2, [1] = 1 }
+    T_AddMember(0, 0, "HostPC", "")
+    T_AddMember(1, 1, "Companion", "COMP")
+
+    BfBot.UI._view = "party"
+    BfBot.UI._charSlot = 0
+    BfBot.UI._OnOpen()
+    assert(BfBot.UI._charSlot == 1)
+    assert(BfBot.UI._currentCasterEditable == true)
+
+    -- Mid-session Arbitration hands Slot 1 to Guest and returns Slot 0 to Host
+    T_Ctrl[0] = 1
+    T_Ctrl[1] = 2
+    BfBot.Exec._lastSafetyTick = 0
+    BfBot.Exec._SafetyTick()
+    assert(BfBot.UI._currentCasterEditable == false)
+    assert(BfBot.UI._IsRemoteCasterLocked() == true)
+    """)
+
+
+def test_mp_summons_and_predicted_clones_respect_ownership(tmp_path: Path) -> None:
+    lua = build_mp_world(tmp_path)
+    _load_plan_and_summon(lua)
+    lua.execute(r"""
+    T_Network.m_bIsHost = 0
+    T_Network.m_idLocalPlayer = 2
+    T_Ctrl = { [0] = 1, [1] = 2 }
+    local host = T_AddMember(0, 0, "HostPC", "")
+    local guest = T_AddMember(1, 1, "GuestMage", "GMAGE")
+    host.m_typeAI = { m_Class = 1 }
+    guest.m_typeAI = { m_Class = 1 }
+    BfBot.Persist.SetSpellEnabled(host, 1, "SPWI703", 1, "spl")
+    BfBot.Persist.SetSpellEnabled(guest, 1, "SPWI703", 1, "spl")
+
+    -- Only GuestMage's predicted Project Image appears on Guest (never HostPC's)
+    local origCreators = BfBot.Summon.Creators
+    BfBot.Summon.Creators = function(row)
+        if row and row.resref == "SPWI703" then
+            return { { kind = "clone", image = 2, resource = "SPWI703" } }
+        end
+        return {}
+    end
+    local predicted = BfBot.Summon.PredictedSummons(1)
+    assert(#predicted == 1 and predicted[1].ownerName == "GuestMage")
+    BfBot.Summon.Creators = origCreators
+
+    -- Live remote summon: ownerless summon belongs to Host (slot 0); Guest sees it locked
+    local remoteSummon = {
+        m_id = 500, name = "Planetar", m_nCopyParent = -1,
+        m_baseStats = { m_generalState = 0 },
+        m_derivedStats = { m_generalState = 0 },
+        getName = function(self) return self.name end,
+        getActiveStats = function(self) return self.m_derivedStats end,
+        getSpellState = function() return false end,
+    }
+    EEex_GameObject_Get = function(id) return id == 500 and remoteSummon or nil end
+    EEex_GameObject_IsSprite = function(o) return o ~= nil end
+    EEex_GameObject_CastUserType = function(o) return o end
+
+    local remoteEntry = {
+        oid = 500, name = "Planetar", kind = "summon", identity = "planetar",
+    }
+    BfBot.Scan.GetAlliedSummons = function() return { remoteEntry } end
+    local q, reason = BfBot.Persist.BuildQueueForSummon(remoteEntry, 1)
+    -- No preset yet → no_summon_preset; once configured, MP rule blocks it
+    assert(q == nil and reason == "reason.queue.no_summon_preset")
+
+    local sumPreset = BfBot.Persist.GetSummonPreset("planetar", 1)
+    sumPreset.spells.SPPR101 = { on = 1, tgt = "s", pri = 1, rep = 1 }
+    local q2, reason2 = BfBot.Persist.BuildQueueForSummon(remoteEntry, 1)
+    assert(q2 == nil and reason2 == "reason.queue.not_locally_controlled")
+
+    -- Exec._BuildQueue must use IsSummonLocallyControlled (never IsLocallyControlled on summon)
+    local wrongCall = false
+    local realIsLocal = BfBot.Mp.IsLocallyControlled
+    BfBot.Mp.IsLocallyControlled = function(s)
+        if s == remoteSummon then wrongCall = true end
+        return realIsLocal(s)
+    end
+    local execQ, execReason = BfBot.Exec._BuildQueue({
+        { casterRef = { kind = "summon", oid = 500, name = "Planetar" },
+          spell = "SPPR101", target = "self", durCat = "long", rep = 1 },
+    })
+    BfBot.Mp.IsLocallyControlled = realIsLocal
+    assert(not wrongCall)
+    assert(execQ == nil or #execQ == 0)
+
+    -- UI Summons view on remote summon is locked and never seeds/edits preset
+    BfBot.UI._view = "summons"
+    BfBot.UI._presetIdx = 1
+    buffbot_isOpen = true
+    BfBot.UI._RefreshSummonList()
+    BfBot.UI._RefreshState()
+    assert(BfBot.UI._currentCasterEditable == false)
+    assert(#buffbot_spellTable == 0)
+    assert(BfBot.UI._IsRemoteCasterLocked() == true)
+    assert(BfBot.UI._CanCycleQuickCast() == false)
+    assert(BfBot.UI._SummonTabColor(1) == BfBot.UI._T("btnTextOff"))
+    """)

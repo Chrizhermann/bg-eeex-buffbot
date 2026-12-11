@@ -773,15 +773,30 @@ function BfBot.Exec._BuildQueue(userQueue, qcMode)
         -- control (last line of defense; the persistence builders filter too).
         -- Memoize per caster key — control is invariant within one build, so
         -- the pcall-guarded reflection runs once per caster, not once per entry.
-        if BfBot.Mp and BfBot.Mp.IsLocallyControlled then
+        -- Summons MUST route through IsSummonLocallyControlled (never
+        -- IsLocallyControlled, whose GetCharacterIndex failure path degrades
+        -- to true for non-party sprites in MP auto mode).
+        if casterRef.kind == "summon" then
+            if BfBot.Mp and BfBot.Mp.IsSummonLocallyControlled then
+                local controlled = controlCache[casterKey]
+                if controlled == nil then
+                    controlled = BfBot.Mp.IsSummonLocallyControlled(casterRef) and true or false
+                    controlCache[casterKey] = controlled
+                end
+                if not controlled then
+                    BfBot.Exec._LogEntry("SKIP", "Entry " .. i .. ": caster "
+                        .. casterKey .. " not locally controlled (multiplayer)")
+                    goto continue
+                end
+            end
+        elseif BfBot.Mp and BfBot.Mp.IsLocallyControlled then
             local controlled = controlCache[casterKey]
             if controlled == nil then
                 controlled = BfBot.Mp.IsLocallyControlled(casterSprite) and true or false
                 controlCache[casterKey] = controlled
             end
             if not controlled then
-                local where = casterRef.kind == "party"
-                    and ("in slot " .. casterRef.slot) or casterKey
+                local where = "in slot " .. casterRef.slot
                 BfBot.Exec._LogEntry("SKIP", "Entry " .. i .. ": caster "
                     .. where .. " not locally controlled (multiplayer)")
                 goto continue
@@ -2346,6 +2361,9 @@ function BfBot.Exec._SafetyTick()
         elseif hydratedOrErr and buffbot_isOpen and BfBot.UI and BfBot.UI._Refresh then
             pcall(BfBot.UI._Refresh)
         end
+    end
+    if buffbot_isOpen and BfBot.UI and BfBot.UI._RefreshOnMpControlChange then
+        pcall(BfBot.UI._RefreshOnMpControlChange)
     end
 
     -- Remove the F12 preset innates earlier versions granted to party members

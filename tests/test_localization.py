@@ -1128,16 +1128,32 @@ def test_release_changelog_records_final_automated_and_live_boundaries():
     flat = " ".join(current_normalized.split())
 
     assert current_release.startswith(
-        "v1.17.0 (2026-12-10) — Classic Enhanced Edition UI themes, "
-        "game-matched HUD button & unstretched 3-slice search bar"
+        "v1.17.1 (2026-12-11) — Multiplayer unassigned-caster read-only lock"
     )
-    assert "bfbotfv2" in flat
-    assert "bfbotab" in flat
-    assert "3-slice" in flat
-    assert "automated: 2,188 offline tests" in flat
+    assert "bbremotelock" in flat
+    assert "importlegacy" in flat
+    assert "automated: 2,193 offline tests" in flat
     assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in flat
     assert "all 30 phases passed and none failed" in flat
-    assert "verified offline rather than in separate engine labs" in flat
+    assert (
+        "two live networked game instances over tcp/directplay were not run"
+        in flat
+    )
+
+    themes_release = " ".join(
+        source.split("\n## v1.17.0 (2026-12-10)", 1)[1]
+        .split("\n## ", 1)[0].casefold().split())
+    assert themes_release.startswith(
+        "— classic enhanced edition ui themes, "
+        "game-matched hud button & unstretched 3-slice search bar"
+    )
+    assert "bfbotfv2" in themes_release
+    assert "bfbotab" in themes_release
+    assert "3-slice" in themes_release
+    assert "automated: 2,188 offline tests" in themes_release
+    assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in themes_release
+    assert "all 30 phases passed and none failed" in themes_release
+    assert "verified offline rather than in separate engine labs" in themes_release
 
     fps_release = " ".join(
         source.split("\n## v1.16.4 (2026-12-09)", 1)[1]

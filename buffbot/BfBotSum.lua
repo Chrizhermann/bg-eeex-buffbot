@@ -1201,7 +1201,8 @@ function S.PredictedSummons(presetIdx)
 
     for slot = 0, 5 do
         local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
+        if sprite and (not BfBot.Mp or not BfBot.Mp.IsLocallyControlled
+            or BfBot.Mp.IsLocallyControlled(sprite)) then
             local okRows, rows = pcall(BfBot.Scan.GetCastableSpells, sprite)
             local preset = BfBot.Persist.GetPreset(sprite, presetIdx)
             if okRows and rows and preset and type(preset.spells) == "table" then

@@ -287,7 +287,15 @@ local function _TakePlayerState()
         saved.panel = { x = saved.ui._panelX, y = saved.ui._panelY,
             w = saved.ui._panelW, h = saved.ui._panelH }
         saved.mpGuestInitialSlotChosen = saved.ui._mpGuestInitialSlotChosen
+        saved.currentCasterEditable = saved.ui._currentCasterEditable
+        saved.anyLocalPartyControlled = saved.ui._anyLocalPartyControlled
+        saved.headerSlot = saved.ui._headerSlot
     end
+    saved.remoteLockText = buffbot_remoteLockText
+    saved.charControlled = _DeepCopy(buffbot_charControlled)
+    saved.charRemoteTooltips = _DeepCopy(buffbot_charRemoteTooltips)
+    saved.summonControlled = _DeepCopy(buffbot_summonControlled)
+    saved.summonRemoteTooltips = _DeepCopy(buffbot_summonRemoteTooltips)
     return saved
 end
 
@@ -327,7 +335,15 @@ local function _RestorePlayerState(saved)
     end
     if saved.ui then
         saved.ui._mpGuestInitialSlotChosen = saved.mpGuestInitialSlotChosen
+        saved.ui._currentCasterEditable = saved.currentCasterEditable
+        saved.ui._anyLocalPartyControlled = saved.anyLocalPartyControlled
+        saved.ui._headerSlot = saved.headerSlot
     end
+    buffbot_remoteLockText = saved.remoteLockText
+    buffbot_charControlled = saved.charControlled or {}
+    buffbot_charRemoteTooltips = saved.charRemoteTooltips or {}
+    buffbot_summonControlled = saved.summonControlled or {}
+    buffbot_summonRemoteTooltips = saved.summonRemoteTooltips or {}
 
     local problems = {}
     local function step(what, fn)
@@ -3890,6 +3906,152 @@ function BfBot.Test.Mp()
             .. (okRt and "" or (": " .. tostring(rtErr))))
     else
         _warning("Party sprites unavailable; skipping MP guest round-trip")
+    end
+
+    -- ---- Test 7: MP unassigned-caster UI & plan read-only lock ----
+    P("")
+    P("  [7] MP unassigned-caster UI & plan read-only lock")
+    local remoteSprite, remoteSlot = nil, nil
+    if sprite then
+        local hostName = BfBot._GetName(sprite)
+        for slot = 1, 5 do
+            local sp = EEex_Sprite_GetInPortrait(slot)
+            if sp and BfBot._GetName(sp) ~= hostName then
+                remoteSprite, remoteSlot = sp, slot
+                break
+            end
+        end
+        if not remoteSprite then
+            remoteSprite = EEex_Sprite_GetInPortrait(1)
+            remoteSlot = remoteSprite and 1 or nil
+        end
+    end
+    if sprite and remoteSprite and remoteSlot and type(EEex_GetUDAux) == "function"
+        and BfBot.UI and BfBot.Plan then
+        local realCtrl = BfBot.Mp.IsLocallyControlled
+        local realDisplay = BfBot._Display
+        local savedUi = {
+            charSlot = BfBot.UI._charSlot,
+            view = BfBot.UI._view,
+            perspective = BfBot.UI._perspective,
+            presetIdx = BfBot.UI._presetIdx,
+            isOpen = buffbot_isOpen,
+            spellTable = buffbot_spellTable,
+            visibleSpells = buffbot_visibleSpells,
+            charNames = buffbot_charNames,
+            presetNames = buffbot_presetNames,
+            presetCount = buffbot_presetCount,
+            title = buffbot_title,
+            castLabel = buffbot_castLabel,
+            castCharLabel = buffbot_castCharLabel,
+            status = buffbot_status,
+            appliedSearch = BfBot.UI._appliedSearchText,
+            visibleIndices = BfBot.UI._visibleSpellIndices,
+            visibleCtx = BfBot.UI._visibleSpellContext,
+        }
+        local okLock, lockErr = pcall(function()
+            local displayed = {}
+            BfBot._Display = function(m) displayed[#displayed + 1] = tostring(m) end
+            BfBot.Mp.IsLocallyControlled = function(s)
+                return s and EEex_Sprite_GetPortraitIndex(s) == 0
+            end
+
+            local remoteAux = EEex_GetUDAux(remoteSprite)
+            local savedRemoteCfg = remoteAux[BfBot.Persist._KEY]
+            remoteAux[BfBot.Persist._KEY] = nil
+
+            buffbot_isOpen = true
+            BfBot.UI._view = "party"
+            BfBot.UI._perspective = "caster"
+            BfBot.UI._charSlot = remoteSlot
+            BfBot.UI._presetIdx = 1
+            BfBot.UI._RefreshState()
+
+            _check(#buffbot_spellTable == 0,
+                "remote-controlled character tab shows no spell rows")
+            _check(BfBot.UI._currentCasterEditable == false
+                and BfBot.UI._IsRemoteCasterLocked() == true,
+                "remote-controlled character tab shows read-only lock banner")
+            _check(type(buffbot_remoteLockText) == "string" and buffbot_remoteLockText ~= "",
+                "remote lock banner carries localized explanation")
+            _check(remoteAux[BfBot.Persist._KEY] == nil,
+                "viewing unconfigured remote slot does not create UDAux config")
+
+            -- Guarded mutation refusal on remote slot (even with a synthetic row)
+            buffbot_spellTable = { { resref = "SPWI305", on = 0, rep = 1, kind = "spl" } }
+            BfBot.UI.ToggleSpell(1)
+            BfBot.UI.OpenSpellPicker()
+            _check(remoteAux[BfBot.Persist._KEY] == nil and #displayed >= 1,
+                "ToggleSpell/OpenSpellPicker refuse to write remote slot")
+
+            -- Plan ImportLegacy skips remote-controlled actors' requests while keeping
+            -- them as valid recipients for locally controlled casters.
+            local remoteName = BfBot._GetName(remoteSprite)
+            local tgtValue = (remoteName ~= BfBot._GetName(sprite))
+                and remoteName or tostring(remoteSlot + 1)
+            local hostCfg = BfBot.Persist.GetConfig(sprite)
+            if hostCfg and hostCfg.presets[1] then
+                hostCfg.presets[1].spells["MP_PLAN_LOCAL"] = {
+                    kind = "spl", on = 1, tgt = tgtValue, pri = 1, rep = 1,
+                }
+            end
+            remoteAux[BfBot.Persist._KEY] = {
+                v = 10, ap = 1,
+                presets = { [1] = { name = "Long Buffs", cat = "long", qc = 0,
+                    spells = { MP_PLAN_REMOTE_GONE = { kind = "spl", on = 1, tgt = "s", pri = 1, rep = 1 } } } },
+                opts = { skip = 1 }, ovr = {}, summons = {},
+            }
+            local snap = {
+                actors = {}, order = {}, groups = {}, pools = {},
+                casterActors = {}, casters = {},
+            }
+            local a0 = { key = "protagonist", name = BfBot._GetName(sprite),
+                slot = 0, alive = true, controlled = true, sprite = sprite,
+                rows = { MP_PLAN_LOCAL = { kind = "spl", resref = "MP_PLAN_LOCAL", isAoE = 0 } } }
+            local a1 = { key = "remote1", name = remoteName,
+                slot = remoteSlot, alive = true, controlled = false, sprite = remoteSprite,
+                rows = {} }
+            snap.actors[a0.key] = a0
+            snap.actors[a1.key] = a1
+            snap.order = { a0, a1 }
+            local reqs, reqReason = BfBot.Plan.ImportLegacy(snap, 1)
+            _check(type(reqs) == "table" and reqReason == nil,
+                "ImportLegacy skips remote actor's stale spells cleanly")
+            local sawLocalTargetRemote, sawRemoteSource = false, false
+            for _, r in ipairs(reqs or {}) do
+                if r.source == "protagonist" and r.target == "remote1" then
+                    sawLocalTargetRemote = true
+                end
+                if r.source == "remote1" then sawRemoteSource = true end
+            end
+            _check(sawLocalTargetRemote and not sawRemoteSource,
+                "local caster targets remote ally while remote caster requests stay excluded")
+
+            remoteAux[BfBot.Persist._KEY] = savedRemoteCfg
+        end)
+        BfBot.Mp.IsLocallyControlled = realCtrl
+        BfBot._Display = realDisplay
+        BfBot.UI._charSlot = savedUi.charSlot
+        BfBot.UI._view = savedUi.view
+        BfBot.UI._perspective = savedUi.perspective
+        BfBot.UI._presetIdx = savedUi.presetIdx
+        buffbot_isOpen = savedUi.isOpen
+        buffbot_spellTable = savedUi.spellTable
+        buffbot_visibleSpells = savedUi.visibleSpells
+        buffbot_charNames = savedUi.charNames
+        buffbot_presetNames = savedUi.presetNames
+        buffbot_presetCount = savedUi.presetCount
+        buffbot_title = savedUi.title
+        buffbot_castLabel = savedUi.castLabel
+        buffbot_castCharLabel = savedUi.castCharLabel
+        buffbot_status = savedUi.status
+        BfBot.UI._appliedSearchText = savedUi.appliedSearch
+        BfBot.UI._visibleSpellIndices = savedUi.visibleIndices
+        BfBot.UI._visibleSpellContext = savedUi.visibleCtx
+        _check(okLock, "MP unassigned-caster lock test ran without error"
+            .. (okLock and "" or (": " .. tostring(lockErr))))
+    else
+        _warning("Two party sprites unavailable; skipping MP UI read-only lock test")
     end
 
     P("")

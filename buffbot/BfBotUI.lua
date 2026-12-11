@@ -190,6 +190,14 @@ function BfBot.UI._ReselectSummon()
             found = found or anyIdentity
         end
     end
+    if not found then
+        for _, e in ipairs(list) do
+            if BfBot.UI._IsSummonEntryEditable(e) then
+                found = e
+                break
+            end
+        end
+    end
     if not found then found = list[1] end
     if found then
         BfBot.UI._summonSel = {
@@ -461,10 +469,20 @@ buffbot_btnFrame = 0             -- 0=normal, 1=active/running
 
 -- Character tabs (1-indexed; nil entries = empty party slot)
 buffbot_charNames = {}           -- {[1]="Charname", [2]="Jaheira", ...}
+buffbot_charControlled = {}      -- {[1]=true/false, ...} (local MP ownership cache)
+buffbot_charRemoteTooltips = {}  -- {[1]="" or formatted remote-control tooltip}
 
 -- Summon tabs (1-indexed labels for the CURRENT page; nil = empty slot)
 buffbot_summonTabNames = {}      -- {[1]="Imoen's Image", [2]="Deva", ...}
 buffbot_summonPageText = ""      -- "1/2"-style page indicator
+buffbot_summonControlled = {}    -- {[1]=true/false, ...} (local MP ownership cache)
+buffbot_summonRemoteTooltips = {}
+
+-- Remote-control read-only state (cached during _RefreshState / _RefreshSummonsView)
+BfBot.UI._currentCasterEditable = true
+BfBot.UI._anyLocalPartyControlled = true
+BfBot.UI._headerSlot = 0
+buffbot_remoteLockText = ""
 
 -- Preset tabs (1-indexed; nil entries = no preset at that index)
 buffbot_presetNames = {}         -- {[1]="Long Buffs", [2]="Short Buffs"}
@@ -796,6 +814,7 @@ function BfBot.UI._SearchFoundNothing()
     if BfBot.UI._IsRecipientView() then
         return #buffbot_partyTable == 0
     end
+    if BfBot.UI._IsRemoteCasterLocked() then return false end
     return #buffbot_visibleSpells == 0
 end
 
@@ -1560,6 +1579,7 @@ function BfBot.UI._Layout()
     setArea("bbList", cx, listY, cw, listH)
     setArea("bbPartyList", cx, listY, cw, listH)
     setArea("bbSearchEmpty", cx + 10, listY + 8, cw - 20, 28)
+    setArea("bbRemoteLock", cx + 10, listY + 8, cw - 20, 28)
 
     -- ---------------------------------------------------------------
     -- Footer
@@ -1898,6 +1918,180 @@ local function _notifyMpGuestSummonEdited()
     end
 end
 
+-- ============================================================
+-- Multiplayer Read-Only Ownership Guards
+-- ============================================================
+
+--- True when the local machine controls `sprite` (or MP control detection
+--- is unavailable). Nil sprites return false.
+function BfBot.UI._IsSpriteEditable(sprite)
+    if not sprite then return false end
+    if not (BfBot.Mp and type(BfBot.Mp.IsLocallyControlled) == "function") then
+        return true
+    end
+    return BfBot.Mp.IsLocallyControlled(sprite) and true or false
+end
+
+--- True when the local machine controls `entry`'s summon/clone (or SP /
+--- MP detection is unavailable). Predicted clones follow their party owner.
+function BfBot.UI._IsSummonEntryEditable(entry)
+    local inMp = BfBot.Mp and (
+        (type(BfBot.Mp._IsMpSession) == "function" and BfBot.Mp._IsMpSession())
+        or (type(BfBot.Mp.IsMpGuest) == "function" and BfBot.Mp.IsMpGuest()))
+    if not inMp then return true end
+    if type(entry) ~= "table" then return false end
+    if entry.predicted == 1 then
+        if type(EEex_Sprite_GetInPortrait) ~= "function" then return true end
+        for slot = 0, 5 do
+            local s = EEex_Sprite_GetInPortrait(slot)
+            if s and BfBot._GetName and BfBot._GetName(s) == entry.ownerName then
+                return BfBot.UI._IsSpriteEditable(s)
+            end
+        end
+        return false
+    end
+    if BfBot.Mp and type(BfBot.Mp.IsSummonLocallyControlled) == "function" then
+        return BfBot.Mp.IsSummonLocallyControlled(entry) and true or false
+    end
+    return true
+end
+
+function BfBot.UI._IsLiveCurrentCasterEditable()
+    if BfBot.UI._IsRecipientView() then return true end
+    if BfBot.UI._view == "summons" then
+        return BfBot.UI._IsSummonEntryEditable(BfBot.UI._SelectedSummon())
+    end
+    return BfBot.UI._IsSpriteEditable(BfBot.UI._GetSelectedSprite())
+end
+
+function BfBot.UI._DisplayRemoteControlBlocked(name)
+    local msg = BfBot.L10N.Format("feedback.character_remote_control", {
+        name = name or "?",
+    })
+    if BfBot._Display then
+        BfBot._Display(msg)
+    elseif Infinity_DisplayString then
+        Infinity_DisplayString(msg)
+    end
+end
+
+function BfBot.UI._CurrentCasterDisplayName()
+    if BfBot.UI._view == "summons" then
+        local entry = BfBot.UI._SelectedSummon()
+        return entry and BfBot.UI._SummonTabLabel(entry) or "?"
+    end
+    local sprite = BfBot.UI._GetSelectedSprite()
+    return sprite and BfBot._GetName(sprite) or "?"
+end
+
+function BfBot.UI._DisplayCurrentRemoteControlBlocked()
+    BfBot.UI._DisplayRemoteControlBlocked(BfBot.UI._CurrentCasterDisplayName())
+end
+
+--- Per-frame UI helpers (read cached state only).
+function BfBot.UI._CanEditCurrentCaster()
+    return BfBot.UI._IsRecipientView() or BfBot.UI._currentCasterEditable ~= false
+end
+
+function BfBot.UI._IsRemoteCasterLocked()
+    return buffbot_isOpen and not BfBot.UI._IsRecipientView()
+        and BfBot.UI._currentCasterEditable == false
+        and buffbot_remoteLockText ~= ""
+end
+
+function BfBot.UI._CharTabColor(slot)
+    if BfBot.UI._IsRecipientView() then return BfBot.UI._T("btnText") end
+    return BfBot.UI._CaptionColor(buffbot_charControlled[slot + 1] ~= false)
+end
+
+function BfBot.UI._CharTabTooltip(slot)
+    if BfBot.UI._IsRecipientView() then return "" end
+    return buffbot_charRemoteTooltips[slot + 1] or ""
+end
+
+function BfBot.UI._SummonTabColor(n)
+    return BfBot.UI._CaptionColor(buffbot_summonControlled[n] ~= false)
+end
+
+function BfBot.UI._SummonTabTooltip(n)
+    return buffbot_summonRemoteTooltips[n] or ""
+end
+
+function BfBot.UI._CanTransferPartyConfig()
+    if not BfBot.UI._IsRecipientView() then
+        return BfBot.UI._currentCasterEditable ~= false
+    end
+    if BfBot.UI._partyRecipient ~= nil then
+        return buffbot_charControlled[BfBot.UI._partyRecipient + 1] ~= false
+    end
+    return BfBot.UI._anyLocalPartyControlled ~= false
+end
+
+function BfBot.UI._CanCycleQuickCast()
+    return BfBot.UI._FastForwardRate() == 1
+        and (BfBot.UI._view ~= "summons" or BfBot.UI._currentCasterEditable ~= false)
+end
+
+--- Resolve which locally controlled party sprite Export/Import acts on, or nil
+--- with remote-control feedback when blocked.
+function BfBot.UI._GetPartyTransferSprite(allowMissingInCasterView)
+    if not BfBot.UI._IsRecipientView() then
+        local s = BfBot.UI._GetSelectedSprite()
+        if s and not BfBot.UI._IsSpriteEditable(s) then
+            BfBot.UI._DisplayRemoteControlBlocked(BfBot._GetName(s))
+            return nil, true
+        end
+        if not s and allowMissingInCasterView then
+            return nil, false
+        end
+        return s, false
+    end
+    if BfBot.UI._partyRecipient ~= nil then
+        local s = EEex_Sprite_GetInPortrait(BfBot.UI._partyRecipient)
+        if s and not BfBot.UI._IsSpriteEditable(s) then
+            BfBot.UI._DisplayRemoteControlBlocked(BfBot._GetName(s))
+            return nil, true
+        end
+        return s, false
+    end
+    local sel = BfBot.UI._GetSelectedSprite()
+    if sel and BfBot.UI._IsSpriteEditable(sel) then return sel, false end
+    for slot = 0, 5 do
+        local s = EEex_Sprite_GetInPortrait(slot)
+        if s and BfBot.UI._IsSpriteEditable(s) then return s, false end
+    end
+    if BfBot.Mp and BfBot.Mp._IsMpSession and BfBot.Mp._IsMpSession() then
+        local prot = BfBot.Persist._GetProtagonist and BfBot.Persist._GetProtagonist()
+        if prot then BfBot.UI._DisplayRemoteControlBlocked(BfBot._GetName(prot)) end
+        return nil, true
+    end
+    return nil, false
+end
+
+--- Re-sync an open BuffBot panel if Character Arbitration changed local
+--- ownership on either host or guest since the last refresh.
+function BfBot.UI._RefreshOnMpControlChange()
+    if not (BfBot.Mp and BfBot.Mp._IsMpSession and BfBot.Mp._IsMpSession()) then
+        return false
+    end
+    local changed = false
+    for slot = 0, 5 do
+        local s = EEex_Sprite_GetInPortrait(slot)
+        if s then
+            local live = BfBot.UI._IsSpriteEditable(s)
+            if buffbot_charControlled[slot + 1] ~= live then
+                changed = true
+                break
+            end
+        end
+    end
+    if changed and BfBot.UI._Refresh then
+        BfBot.UI._Refresh()
+        return true
+    end
+    return false
+end
+
 function BfBot.UI._OnOpen()
     buffbot_isOpen = true
     if BfBot.Theme and BfBot.Theme._SetListRenderHookActive then
@@ -1907,16 +2101,26 @@ function BfBot.UI._OnOpen()
     if BfBot.Persist and BfBot.Persist.SyncMpGuestRestore then
         BfBot.Persist.SyncMpGuestRestore()
     end
-    if BfBot.Mp and BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()
-        and not BfBot.UI._mpGuestInitialSlotChosen then
-        for slot = 0, 5 do
-            local s = EEex_Sprite_GetInPortrait(slot)
-            if s and BfBot.Mp.IsLocallyControlled(s) then
-                BfBot.UI._charSlot = slot
-                break
+    if BfBot.UI._view ~= "summons" and BfBot.Mp
+        and ((BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest())
+            or (BfBot.Mp._IsMpSession and BfBot.Mp._IsMpSession())) then
+        local cur = EEex_Sprite_GetInPortrait(BfBot.UI._charSlot)
+        local needAuto = (BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest()
+            and not BfBot.UI._mpGuestInitialSlotChosen)
+            or not cur
+            or not BfBot.UI._IsSpriteEditable(cur)
+        if needAuto then
+            for slot = 0, 5 do
+                local s = EEex_Sprite_GetInPortrait(slot)
+                if s and BfBot.UI._IsSpriteEditable(s) then
+                    BfBot.UI._charSlot = slot
+                    break
+                end
+            end
+            if BfBot.Mp.IsMpGuest and BfBot.Mp.IsMpGuest() then
+                BfBot.UI._mpGuestInitialSlotChosen = true
             end
         end
-        BfBot.UI._mpGuestInitialSlotChosen = true
     end
     -- Summons view: re-sweep the list on every open (summons come and go
     -- between opens; the selection re-establishes identity-stably)
@@ -1970,15 +2174,33 @@ function BfBot.UI._RefreshState()
     buffbot_selectedRow = 0
     buffbot_selectedHasVariants = 0
 
-    -- 1. Update party member names for character tabs (also used by the
-    -- target picker in BOTH views — summon buffs target party members)
+    -- 1. Update party member names and MP control caches (names are also used
+    -- by the target picker in BOTH views — summon buffs target party members)
     buffbot_charNames = {}
+    buffbot_charControlled = {}
+    buffbot_charRemoteTooltips = {}
+    local firstLocalSprite, firstLocalSlot = nil, nil
     for slot = 0, 5 do
         local sprite = EEex_Sprite_GetInPortrait(slot)
         if sprite then
-            buffbot_charNames[slot + 1] = BfBot._GetName(sprite)
+            local name = BfBot._GetName(sprite)
+            buffbot_charNames[slot + 1] = name
+            local editable = BfBot.UI._IsSpriteEditable(sprite)
+            buffbot_charControlled[slot + 1] = editable
+            if editable then
+                buffbot_charRemoteTooltips[slot + 1] = ""
+                if not firstLocalSprite then
+                    firstLocalSprite, firstLocalSlot = sprite, slot
+                end
+            else
+                buffbot_charRemoteTooltips[slot + 1] = BfBot.L10N.Format(
+                    "feedback.character_remote_control", { name = name })
+            end
         end
     end
+    local isMpSession = BfBot.Mp and BfBot.Mp._IsMpSession and BfBot.Mp._IsMpSession()
+    BfBot.UI._anyLocalPartyControlled = (firstLocalSprite ~= nil) or not isMpSession
+    BfBot.UI._headerSlot = firstLocalSlot or 0
 
     -- 1b. Summons view has its own data path (summon presets live on the
     -- protagonist's config, NEVER on the summon sprite)
@@ -1991,6 +2213,8 @@ function BfBot.UI._RefreshState()
     -- 2. Get current character's sprite + config
     local sprite = BfBot.UI._GetSelectedSprite()
     if not sprite then
+        BfBot.UI._currentCasterEditable = true
+        buffbot_remoteLockText = ""
         buffbot_spellTable = {}
         buffbot_presetNames = {}
         buffbot_presetCount = 0
@@ -2001,6 +2225,64 @@ function BfBot.UI._RefreshState()
         BfBot.UI._RestoreSpellSelection()
         return
     end
+
+    local editable = BfBot.UI._IsSpriteEditable(sprite)
+    BfBot.UI._currentCasterEditable = editable
+    if not editable then
+        -- Remote-controlled character: show read-only lock message instead of
+        -- misleading unchecked/stale spells, and NEVER call GetConfig(sprite)
+        -- (which would create/dirty UDAux on an unconfigured slot on the Host).
+        buffbot_remoteLockText = buffbot_charRemoteTooltips[BfBot.UI._charSlot + 1]
+            or BfBot.L10N.Format("feedback.character_remote_control", {
+                name = BfBot._GetName(sprite),
+            })
+        local headerSprite = firstLocalSprite
+            or (BfBot.Persist._GetProtagonist and BfBot.Persist._GetProtagonist())
+        local headerCfg = nil
+        if headerSprite then
+            if headerSprite == sprite then
+                local okAux, aux = pcall(EEex_GetUDAux, sprite)
+                headerCfg = okAux and aux and aux[BfBot.Persist._KEY] or nil
+            else
+                headerCfg = BfBot.Persist.GetConfig(headerSprite)
+            end
+        end
+        buffbot_presetNames = {}
+        buffbot_presetCount = 0
+        if headerCfg and headerCfg.presets then
+            for idx, p in pairs(headerCfg.presets) do
+                buffbot_presetNames[idx] = p.name or BfBot.L10N.Format(
+                    "default.preset.indexed", { index = idx })
+                buffbot_presetCount = buffbot_presetCount + 1
+            end
+            BfBot.UI._ClampPresetIdx(headerCfg)
+        else
+            buffbot_presetNames[1] = BfBot.L10N.Format(
+                "default.preset.indexed", { index = 1 })
+            buffbot_presetCount = 1
+            BfBot.UI._presetIdx = 1
+        end
+        buffbot_spellTable = {}
+        if BfBot.UI._IsRecipientView() then
+            local ok, rows = pcall(BfBot.UI._RefreshPartyRows)
+            if ok and type(rows) == "table" then
+                buffbot_partyTable = rows
+            else
+                buffbot_partyTable = {}
+                BfBot._Warn("Party table: could not build the plan: "
+                    .. tostring(rows))
+            end
+        end
+        local activePresetName = buffbot_presetNames[BfBot.UI._presetIdx]
+            or BfBot.L10N.Format("default.preset.indexed", { index = BfBot.UI._presetIdx })
+        buffbot_title = BfBot.L10N.Format("ui.title.preset", { preset = activePresetName })
+        buffbot_castLabel = BfBot.L10N.Get("ui.cast.all")
+        buffbot_castCharLabel = BfBot.UI._CastCharLabel()
+        buffbot_status = BfBot.UI._GetStatusText()
+        BfBot.UI._RestoreSpellSelection()
+        return
+    end
+    buffbot_remoteLockText = ""
 
     local config = BfBot.Persist.GetConfig(sprite)
     if not config then
@@ -2342,19 +2624,33 @@ function BfBot.UI._RefreshSummonsView()
         predicted = entry and entry.predicted == 1
     end
     if not entry or (not sprite and not predicted) then
+        BfBot.UI._currentCasterEditable = true
+        buffbot_remoteLockText = ""
         buffbot_spellTable = {}
         buffbot_title = BfBot.L10N.Get("ui.title.summons")
         BfBot.UI._UpdateSummonQc()  -- per-frame bbQC cache (review MINOR-4)
         return
     end
 
+    local summonLabel = BfBot.UI._SummonTabLabel(entry)
     buffbot_title = BfBot.L10N.Format("ui.title.summon_preset", {
-        summon = BfBot.UI._SummonTabLabel(entry),
+        summon = summonLabel,
         preset = buffbot_presetNames[BfBot.UI._presetIdx]
             or BfBot.L10N.Format("default.preset.indexed", {
                 index = BfBot.UI._presetIdx,
             }),
     })
+
+    local editable = BfBot.UI._IsSummonEntryEditable(entry)
+    BfBot.UI._currentCasterEditable = editable
+    if not editable then
+        buffbot_remoteLockText = BfBot.L10N.Format(
+            "feedback.character_remote_control", { name = summonLabel })
+        buffbot_spellTable = {}
+        BfBot.UI._summonQc = nil
+        return
+    end
+    buffbot_remoteLockText = ""
 
     -- First open of this identity+preset creates it (clones seed from the
     -- owner's same-index preset ∩ the clone's castable set)
@@ -2420,8 +2716,15 @@ function BfBot.UI._UpdateSummonTabNames()
     BfBot.UI._summonPage = p
     BfBot.UI._summonSlice = slice
     buffbot_summonTabNames = {}
+    buffbot_summonControlled = {}
+    buffbot_summonRemoteTooltips = {}
     for i, e in ipairs(slice) do
-        buffbot_summonTabNames[i] = BfBot.UI._SummonTabLabel(e)
+        local label = BfBot.UI._SummonTabLabel(e)
+        buffbot_summonTabNames[i] = label
+        local editable = BfBot.UI._IsSummonEntryEditable(e)
+        buffbot_summonControlled[i] = editable
+        buffbot_summonRemoteTooltips[i] = editable and "" or BfBot.L10N.Format(
+            "feedback.character_remote_control", { name = label })
     end
     buffbot_summonPageText = p .. "/" .. pageCount
 end
@@ -2570,6 +2873,10 @@ function BfBot.UI.StepSelectedRepeat(delta)
     if BfBot.UI._IsRecipientView() then
         return BfBot.UI.StepPartyRowRepeat(delta)
     end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local row = buffbot_selectedRow
     if row < 1 or row > #buffbot_spellTable then return end
     local entry = buffbot_spellTable[row]
@@ -2607,6 +2914,10 @@ function BfBot.UI.ToggleSpell(row)
     -- Availability is transient; preset configuration remains editable for
     -- a later rest or when the spell otherwise becomes available again.
     if not entry then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
 
     -- Enable gate: variant spell without variant selected → open picker instead
     if entry.hasVariants == 1 and entry.on == 0 and not entry.var then
@@ -2645,6 +2956,10 @@ end
 function BfBot.UI.OpenTargets(row)
     local entry = buffbot_spellTable[row]
     if not entry then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     buffbot_targetRow = row  -- compatibility/debug projection; never dereferenced
     BfBot.UI._targetSpellAnchor = BfBot.UI._MakeSpellAnchor(entry.resref)
 
@@ -2853,6 +3168,12 @@ end
 --- Quick-set: Self target. Sets tgt="s" and closes.
 function BfBot.UI.PickerSelf()
     if buffbot_targetLocked == 1 then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._targetSpellAnchor = nil
+        Infinity_PopMenu("BUFFBOT_TARGETS")
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local entry = BfBot.UI._ResolveSpellAnchor(BfBot.UI._targetSpellAnchor)
     if not entry then
         BfBot.UI._targetSpellAnchor = nil
@@ -2953,6 +3274,12 @@ function BfBot.UI.PickerDone()
         Infinity_PopMenu("BUFFBOT_TARGETS")
         return
     end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._targetSpellAnchor = nil
+        Infinity_PopMenu("BUFFBOT_TARGETS")
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local entry = BfBot.UI._ResolveSpellAnchor(BfBot.UI._targetSpellAnchor)
     if not entry then
         BfBot.UI._targetSpellAnchor = nil
@@ -2998,6 +3325,12 @@ end
 --- it a self-only/party-wide classification was a permanent dead end in the
 --- summons view — every control in the picker is gated on the lock.
 function BfBot.UI.PickerUnlock()
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._targetSpellAnchor = nil
+        Infinity_PopMenu("BUFFBOT_TARGETS")
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local entry = BfBot.UI._ResolveSpellAnchor(BfBot.UI._targetSpellAnchor)
     if not entry then
         BfBot.UI._targetSpellAnchor = nil
@@ -3262,7 +3595,13 @@ function BfBot.UI._CastSelectedSummon()
     local queue, reason, detail = BfBot.Persist.BuildQueueForSummon(
         entry, BfBot.UI._presetIdx)
     if not queue or #queue == 0 then
-        if reason == nil
+        if reason == "reason.queue.not_locally_controlled" then
+            Infinity_DisplayString(BfBot.L10N.Format(
+                "feedback.character_remote_control", {
+                    name = (detail and detail.name)
+                        or BfBot.UI._SummonTabLabel(entry),
+                }))
+        elseif reason == nil
                 or reason == "reason.queue.no_castable_summon_spells" then
             Infinity_DisplayString(BfBot.L10N.Get(
                 "feedback.no_spells_summon"))
@@ -3389,15 +3728,19 @@ end
 
 --- Can we start casting for the current character? (exec idle + current char has preset spells)
 function BfBot.UI._CanCast()
-    return BfBot.Exec.GetState() ~= "running" and #buffbot_spellTable > 0
+    return BfBot.Exec.GetState() ~= "running"
+        and #buffbot_spellTable > 0
+        and BfBot.UI._currentCasterEditable ~= false
 end
 
---- Can we start "Cast All"? (exec idle + any party member has preset spells)
+--- Can we start "Cast All"? (exec idle + any locally controlled party member has preset spells)
 --- Mirrors BuildQueueFromPreset's cross-party scope so the gate doesn't grey
 --- out when only the currently-selected char has nothing configured.
 function BfBot.UI._CanCastAll()
     if BfBot.Exec.GetState() == "running" then return false end
-    if #buffbot_spellTable > 0 then return true end
+    if #buffbot_spellTable > 0 and BfBot.UI._currentCasterEditable ~= false then
+        return true
+    end
     local presetIdx = BfBot.UI._presetIdx
     -- The visible spell table already covered the selected PARTY member; in
     -- the summons view it covered a summon instead, so check all six slots.
@@ -3406,11 +3749,17 @@ function BfBot.UI._CanCastAll()
         if slot ~= skipSlot then
             local sprite = EEex_Sprite_GetInPortrait(slot)
             if sprite then
-                local config = BfBot.Persist.GetConfig(sprite)
-                if config and config.presets then
-                    local preset = config.presets[presetIdx]
-                    if preset and preset.spells and next(preset.spells) then
-                        return true
+                local owned = buffbot_charControlled[slot + 1]
+                if owned == nil then
+                    owned = BfBot.UI._IsSpriteEditable(sprite)
+                end
+                if owned then
+                    local config = BfBot.Persist.GetConfig(sprite)
+                    if config and config.presets then
+                        local preset = config.presets[presetIdx]
+                        if preset and preset.spells and next(preset.spells) then
+                            return true
+                        end
                     end
                 end
             end
@@ -3438,6 +3787,7 @@ end
 --- Renumber all spell priorities contiguously (1, 2, 3, ...) based on
 --- current buffbot_spellTable order. Writes back to Persist.
 function BfBot.UI._RenumberPriorities()
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then return end
     local sprite = BfBot.UI._GetSelectedSprite()
     if not sprite then return end
     _withMpGuestBatch(function()
@@ -3476,6 +3826,7 @@ function BfBot.UI._CanMoveUp()
     if BfBot.UI._IsRecipientView() then
         return BfBot.UI._CanMovePartyRow(-1)
     end
+    if BfBot.UI._currentCasterEditable == false then return false end
     local row = buffbot_selectedRow
     if row <= 1 or row > #buffbot_spellTable then return false end
     local entry = buffbot_spellTable[row]
@@ -3490,6 +3841,7 @@ function BfBot.UI._CanMoveDown()
     if BfBot.UI._IsRecipientView() then
         return BfBot.UI._CanMovePartyRow(1)
     end
+    if BfBot.UI._currentCasterEditable == false then return false end
     local row = buffbot_selectedRow
     if row < 1 or row >= #buffbot_spellTable then return false end
     local entry = buffbot_spellTable[row]
@@ -3572,6 +3924,10 @@ function BfBot.UI.MoveSpellUp()
     if BfBot.UI._IsRecipientView() then
         return BfBot.UI._MovePartyRow(-1)
     end
+    if BfBot.UI._currentCasterEditable == false then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local row = buffbot_selectedRow
     if row <= 1 or row > #buffbot_spellTable then return end
     local entry = buffbot_spellTable[row]
@@ -3591,6 +3947,10 @@ function BfBot.UI.MoveSpellDown()
     -- The party table has its own rows and its own order (#115).
     if BfBot.UI._IsRecipientView() then
         return BfBot.UI._MovePartyRow(1)
+    end
+    if BfBot.UI._currentCasterEditable == false then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
     end
     local row = buffbot_selectedRow
     if row < 1 or row >= #buffbot_spellTable then return end
@@ -3620,6 +3980,10 @@ function BfBot.UI.SortByDuration()
     if BfBot.UI._IsRecipientView() then
         return BfBot.UI.SortPartyByDuration()
     end
+    if BfBot.UI._currentCasterEditable == false then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     if #buffbot_spellTable == 0 then return end
     if BfBot.UI._IsAutoOrder() then return end
     BfBot.UI._PrepareSpellSelectionForRebuild()
@@ -3631,7 +3995,9 @@ end
 --- True when the preset on screen casts longest-duration-first.
 function BfBot.UI._IsAutoOrder()
     if BfBot.UI._view == "summons" then return false end
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = BfBot.UI._currentCasterEditable == false
+        and EEex_Sprite_GetInPortrait(BfBot.UI._headerSlot or 0)
+        or BfBot.UI._GetSelectedSprite()
     if not sprite then return false end
     return BfBot.Persist.GetAutoOrder(sprite, BfBot.UI._presetIdx) == 1
 end
@@ -3644,7 +4010,9 @@ function BfBot.UI.ToggleAutoOrder()
     -- The setting is party-wide either way; the party table just has no
     -- selected character to read the current value from, so it reads the
     -- protagonist's.
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = (BfBot.UI._currentCasterEditable == false
+        and EEex_Sprite_GetInPortrait(BfBot.UI._headerSlot or 0))
+        or BfBot.UI._GetSelectedSprite()
         or EEex_Sprite_GetInPortrait(0)
     if not sprite then return end
     local now = BfBot.Persist.GetAutoOrder(sprite, BfBot.UI._presetIdx)
@@ -3769,6 +4137,10 @@ end
 --- Open the spell picker sub-menu.
 function BfBot.UI.OpenSpellPicker()
     if BfBot.UI._view == "summons" then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     BfBot.UI._BuildPickerList()
     if #buffbot_pickerSpells == 0 then
         BfBot._Display(BfBot.L10N.Get("feedback.no_additional_spells"))
@@ -3780,6 +4152,11 @@ end
 --- Add the selected spell from the picker (include override).
 function BfBot.UI.AddPickedSpell()
     if BfBot.UI._view == "summons" then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        Infinity_PopMenu("BUFFBOT_SPELLPICKER")
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local entry = buffbot_pickerSpells[buffbot_pickerSelected]
     if not entry or entry.isHeader then return end  -- ignore section-header rows
     local sprite = BfBot.UI._GetSelectedSprite()
@@ -3801,6 +4178,10 @@ end
 function BfBot.UI.ExcludeSelected()
     if BfBot.UI._view == "summons" then return end
     if not BfBot.UI._HasSelection() then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local entry = buffbot_spellTable[buffbot_selectedRow]
     if not entry then return end
     local sprite = BfBot.UI._GetSelectedSprite()
@@ -3846,7 +4227,7 @@ end
 --- Export current character's config.
 function BfBot.UI.ExportConfig()
     if BfBot.UI._view == "summons" then return end
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = BfBot.UI._GetPartyTransferSprite(false)
     if not sprite then return end
 
     local ok, result, detail = BfBot.Persist.ExportConfig(sprite)
@@ -3876,6 +4257,9 @@ end
 --- Open the import picker sub-menu.
 function BfBot.UI.OpenImportPicker()
     if BfBot.UI._view == "summons" then return end
+    local sprite, blocked = BfBot.UI._GetPartyTransferSprite(true)
+    if blocked then return end
+    if BfBot.UI._IsRecipientView() and not sprite then return end
     BfBot.UI._BuildImportList()
     if #buffbot_importList == 0 then
         BfBot._Display(BfBot.L10N.Get("feedback.no_exported_configs"))
@@ -3889,8 +4273,11 @@ function BfBot.UI.ImportSelected()
     if BfBot.UI._view == "summons" then return end
     local entry = buffbot_importList[buffbot_importSelected]
     if not entry then return end
-    local sprite = BfBot.UI._GetSelectedSprite()
-    if not sprite then return end
+    local sprite, blocked = BfBot.UI._GetPartyTransferSprite(false)
+    if not sprite then
+        if blocked then Infinity_PopMenu("BUFFBOT_IMPORT") end
+        return
+    end
 
     local ok, presets, skipped = BfBot.Persist.ImportConfig(sprite, entry.filename)
     Infinity_PopMenu("BUFFBOT_IMPORT")
@@ -3923,6 +4310,10 @@ end
 function BfBot.UI.OpenVariants(row)
     local entry = buffbot_spellTable[row]
     if not entry or not entry.variants then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     BfBot.UI._variantSpellAnchor = BfBot.UI._MakeSpellAnchor(entry.resref)
 
     buffbot_variantHeader = entry.name or entry.resref
@@ -3979,6 +4370,13 @@ function BfBot.UI.SelectVariant(row)
     -- that row, not to one selected character (#115).
     if BfBot.UI._SelectPartyRowVariant(vEntry.resref) then
         Infinity_PopMenu("BUFFBOT_VARIANTS")
+        return
+    end
+
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._variantSpellAnchor = nil
+        Infinity_PopMenu("BUFFBOT_VARIANTS")
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
         return
     end
 
@@ -4566,6 +4964,10 @@ function BfBot.UI.ToggleLock(row)
     if BfBot.UI._view == "summons" then return end
     local entry = buffbot_spellTable[row]
     if not entry then return end
+    if not BfBot.UI._IsLiveCurrentCasterEditable() then
+        BfBot.UI._DisplayCurrentRemoteControlBlocked()
+        return
+    end
     local sprite = BfBot.UI._GetSelectedSprite()
     if not sprite then return end
     local newState = (entry.lock == 1) and 0 or 1
@@ -4647,7 +5049,9 @@ function BfBot.UI._ViewQuickCast()
     if BfBot.UI._view == "summons" then
         return BfBot.UI._summonQc
     end
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = BfBot.UI._currentCasterEditable == false
+        and EEex_Sprite_GetInPortrait(BfBot.UI._headerSlot or 0)
+        or BfBot.UI._GetSelectedSprite()
     if not sprite then return nil end
     return BfBot.Persist.GetQuickCast(sprite, BfBot.UI._presetIdx)
 end
@@ -4677,6 +5081,10 @@ end
 function BfBot.UI.CycleQuickCast()
     if BfBot.UI._FastForwardRate() > 1 then return end
     if BfBot.UI._view == "summons" then
+        if not BfBot.UI._IsLiveCurrentCasterEditable() then
+            BfBot.UI._DisplayCurrentRemoteControlBlocked()
+            return
+        end
         local sel = BfBot.UI._SelectedSummon()
         local preset = sel and BfBot.Persist.PeekSummonPreset(
             sel.identity, BfBot.UI._presetIdx)
@@ -4686,7 +5094,9 @@ function BfBot.UI.CycleQuickCast()
         _notifyMpGuestSummonEdited()
         return
     end
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = BfBot.UI._currentCasterEditable == false
+        and EEex_Sprite_GetInPortrait(BfBot.UI._headerSlot or 0)
+        or BfBot.UI._GetSelectedSprite()
     if not sprite then return end
     local current = BfBot.Persist.GetQuickCast(sprite, BfBot.UI._presetIdx)
     local next = (current + 1) % 3
@@ -5036,7 +5446,9 @@ end
 --- naturally ordered.
 function BfBot.UI.CycleIncludeClones()
     if not BfBot.UI._IsPartyView() then return end
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = (BfBot.UI._currentCasterEditable == false
+        and EEex_Sprite_GetInPortrait(BfBot.UI._headerSlot or 0))
+        or BfBot.UI._GetSelectedSprite()
         or EEex_Sprite_GetInPortrait(0)
     if not sprite then return end
     local now = BfBot.Persist.GetClonesFor(sprite, BfBot.UI._presetIdx)
@@ -5060,7 +5472,7 @@ function BfBot.UI._ApplyCloneSelection(selection)
     local changed = 0
     for slot = 0, 5 do
         local sprite = EEex_Sprite_GetInPortrait(slot)
-        if sprite then
+        if sprite and BfBot.UI._IsSpriteEditable(sprite) then
             local okScan, rows = pcall(BfBot.Scan.GetCastableSpells, sprite)
             if okScan and rows then
                 for resref, row in pairs(rows) do
@@ -5092,7 +5504,9 @@ function BfBot.UI._ApplyCloneSelection(selection)
 end
 
 function BfBot.UI._IncludeClonesValue()
-    local sprite = BfBot.UI._GetSelectedSprite()
+    local sprite = (BfBot.UI._currentCasterEditable == false
+        and EEex_Sprite_GetInPortrait(BfBot.UI._headerSlot or 0))
+        or BfBot.UI._GetSelectedSprite()
         or EEex_Sprite_GetInPortrait(0)
     if not sprite then return 0 end
     return BfBot.Persist.GetClonesFor(sprite, BfBot.UI._presetIdx)

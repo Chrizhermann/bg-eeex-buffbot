@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.17.1 (2026-12-11) — Multiplayer unassigned-caster read-only lock
+
+### Fixed
+- **Multiplayer unassigned-caster read-only lock (`BfBotUI.lua`, `BuffBot.menu`, `BfBotPln.lua`, `BfBotSum.lua`, `BfBotPer.lua`, `BfBotExe.lua`):** Characters, summons, and clones not assigned to the local player in multiplayer are now locked read-only as casters (`bbRemoteLock` empty-state notice and dimmed tab tooltip using existing 9-language `@508` `feedback.character_remote_control`, no `UDAux` creation or mutation on remote slots, all edit buttons and sub-menu handlers blocked, auto-selecting the first locally controlled character on open, and live refresh via `_SafetyTick` when Character Arbitration changes mid-session). All party members remain selectable as buff recipients in Target Picker and the Party Table, while `BfBot.Plan.ImportLegacy`, `BfBot.Summon.PredictedSummons`, `BfBot.Persist.BuildQueueForSummon`, and `BfBot.Exec._BuildQueue` skip remote-controlled casters and summon owners so guests loading a host save see no false `caster_not_controlled` warnings.
+
+### Tested
+- Automated: 2,193 offline tests.
+- Live: the headless in-game suite (`BfBot.Test.RunAll()`) in a BG2:EE 2.7.3.0 lab with EEex 1.3.1, all 30 phases passed and none failed (including `[7] MP unassigned-caster UI & plan read-only lock`, 23/23 Multiplayer checks). Two live networked game instances over TCP/DirectPlay were not run.
+
 ## v1.17.0 (2026-12-10) — Classic Enhanced Edition UI themes, game-matched HUD button & unstretched 3-slice search bar
 
 ### Added

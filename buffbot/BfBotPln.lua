@@ -526,16 +526,22 @@ end
 function P.ImportLegacy(snapshot, index)
     local entries = {}
     for _, actor in ipairs(snapshot.order) do
-        local config = BfBot.Persist.GetConfig(actor.sprite)
-        local preset = config and config.presets and config.presets[index]
-        for resource, cfg in pairs(preset and preset.spells or {}) do
-            local row = actor.rows[resource]
-            if cfg.on == 1 and not row then
-                return nil, P.REASON.LEGACY_SOURCE_GONE, resource
-            end
-            if cfg.on == 1 and row then
-                entries[#entries + 1] = { actor = actor, row = row, cfg = cfg,
-                    key = P.GroupKey(row), resource = resource }
+        -- Multiplayer: skip casters the local machine doesn't control so
+        -- host-saved spells on unassigned slots never appear as false
+        -- "unavailable" rows or mutable owners on guests (while keeping all
+        -- party actors in snapshot.order as valid buff recipients).
+        if actor.controlled ~= false then
+            local config = BfBot.Persist.GetConfig(actor.sprite)
+            local preset = config and config.presets and config.presets[index]
+            for resource, cfg in pairs(preset and preset.spells or {}) do
+                local row = actor.rows[resource]
+                if cfg.on == 1 and not row then
+                    return nil, P.REASON.LEGACY_SOURCE_GONE, resource
+                end
+                if cfg.on == 1 and row then
+                    entries[#entries + 1] = { actor = actor, row = row, cfg = cfg,
+                        key = P.GroupKey(row), resource = resource }
+                end
             end
         end
     end
