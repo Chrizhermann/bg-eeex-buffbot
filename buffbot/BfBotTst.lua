@@ -122,7 +122,7 @@ local _INI_SECTION = "BuffBot"
 local _INI_ABSENT = "\1BuffBot-absent\1"
 -- [BuffBot] keys outside _INI_DEFAULTS: the suite's own probe key, the
 -- debug-log toggle, and the non-LuaJIT MP guest persistence fallback.
-local _EXTRA_INI_KEYS = { "BB_TestKey", "Debug", "MpGuestStore" }
+local _EXTRA_INI_KEYS = { "BB_TestKey", "Debug", "MpGuestStore", "AutoPauseRestore" }
 
 --- Copy a value; subtables shared in the source stay shared in the copy.
 local function _DeepCopy(value, seen)
@@ -296,6 +296,18 @@ local function _TakePlayerState()
     saved.charRemoteTooltips = _DeepCopy(buffbot_charRemoteTooltips)
     saved.summonControlled = _DeepCopy(buffbot_summonControlled)
     saved.summonRemoteTooltips = _DeepCopy(buffbot_summonRemoteTooltips)
+    if type(Infinity_GetOption) == "function" then
+        local optOk, optVal = pcall(Infinity_GetOption, 31, 10)
+        if optOk and type(optVal) == "number" and optVal == optVal then
+            saved.autoPauseSpellCast = optVal
+        end
+    end
+    saved.apz = BfBot.Apz
+    if saved.apz then
+        saved.apzRecord = _DeepCopy(saved.apz.record)
+        saved.apzLastTry = saved.apz._lastTry
+        saved.apzRecoverWarned = saved.apz._recoverWarned
+    end
     return saved
 end
 
@@ -309,6 +321,9 @@ local function _UseScratchState(saved)
         saved.persist._mpGuestStore = saved.scratchMpGuestStore
         saved.persist._mpGuestSummonIdentities = saved.scratchMpGuestSummonIdentities or {}
         saved.persist._mpGuestWarned = saved.scratchMpGuestWarned or {}
+    end
+    if saved.apz then
+        saved.apz.record = _DeepCopy(saved.apzRecord)
     end
 end
 
@@ -344,6 +359,11 @@ local function _RestorePlayerState(saved)
     buffbot_charRemoteTooltips = saved.charRemoteTooltips or {}
     buffbot_summonControlled = saved.summonControlled or {}
     buffbot_summonRemoteTooltips = saved.summonRemoteTooltips or {}
+    if saved.apz then
+        saved.apz.record = saved.apzRecord
+        saved.apz._lastTry = saved.apzLastTry
+        saved.apz._recoverWarned = saved.apzRecoverWarned
+    end
 
     local problems = {}
     local function step(what, fn)
@@ -373,6 +393,24 @@ local function _RestorePlayerState(saved)
         BfBot.Scan.InvalidateSummons()
     end)
     step("baldur.ini", function() _RestorePrefs(saved.prefs, problems) end)
+    step("the spell-cast auto-pause option", function()
+        if saved.autoPauseSpellCast ~= nil
+            and type(Infinity_GetOption) == "function"
+            and type(Infinity_ChangeOption) == "function" then
+            local okRead, cur = pcall(Infinity_GetOption, 31, 10)
+            if not okRead or cur ~= saved.autoPauseSpellCast then
+                pcall(Infinity_ChangeOption, 31, saved.autoPauseSpellCast, 10)
+                local okVerify, after = pcall(Infinity_GetOption, 31, 10)
+                local sameState = okVerify and type(after) == "number"
+                    and ((saved.autoPauseSpellCast == 0 and after == 0)
+                        or (saved.autoPauseSpellCast ~= 0 and after ~= 0))
+                if not sameState then
+                    problems[#problems + 1] = "auto-pause option (31, 10) (was "
+                        .. tostring(saved.autoPauseSpellCast) .. ")"
+                end
+            end
+        end
+    end)
     step("the font size", function()
         local theme = saved.theme
         if theme and theme._fontSize ~= saved.fontSize then
@@ -5187,6 +5225,9 @@ function BfBot.Test.SummonCasters()
         end)
         -- Restore OUTSIDE the pcall: stubs, exec state, and the suite's log
         -- handle (Start switched the open handle to the exec log).
+        if BfBot.Apz and type(BfBot.Apz.Restore) == "function" then
+            pcall(BfBot.Apz.Restore, "test cleanup")
+        end
         BfBot.Exec._BuildQueue           = savedBuild
         BfBot.Exec._ProcessCasterEntry   = savedProcess
         BfBot.Exec._state                = saved.state
@@ -7760,6 +7801,98 @@ function BfBot.Test.SummonPrediction()
     end)
 end
 
+--- Verify Auto-Pause: Spell Cast suppression, restore, external change preservation,
+--- and crash-marker recovery (#121). Runs inside _GuardPhase so the player's own
+--- option and INI key are never altered.
+function BfBot.Test.AutoPause()
+    return _GuardPhase("Auto-Pause Suppression", function()
+    _reset()
+    P("=== Auto-Pause Suppression (#121) ===")
+
+    local apz = BfBot.Apz
+    _check(type(apz) == "table", "BfBot.Apz module loaded")
+    if type(apz) ~= "table" then return _summary("Auto-Pause Suppression") end
+    _check(type(apz.Suppress) == "function" and type(apz.Restore) == "function"
+        and type(apz.Recover) == "function" and type(apz.Tick) == "function",
+        "Suppress / Restore / Recover / Tick functions present")
+
+    if type(Infinity_GetOption) ~= "function" or type(Infinity_ChangeOption) ~= "function" then
+        _ok("Infinity_GetOption/ChangeOption unavailable on this build (skipping live option checks)")
+        return _summary("Auto-Pause Suppression")
+    end
+
+    local function resetMarker()
+        apz.record = nil
+        apz._lastTry = nil
+        apz._recoverWarned = false
+        if type(Infinity_RemoveINIEntry) == "function" then
+            pcall(Infinity_RemoveINIEntry, "BuffBot", "AutoPauseRestore")
+        elseif type(Infinity_SetINIValue) == "function" then
+            pcall(Infinity_SetINIValue, "BuffBot", "AutoPauseRestore", -1)
+        end
+    end
+
+    resetMarker()
+    Infinity_ChangeOption(31, 1, 10)
+    local onVal = Infinity_GetOption(31, 10)
+    _check(type(onVal) == "number" and onVal ~= 0,
+        "option (31, 10) enabled (read back " .. tostring(onVal) .. ")")
+
+    local sOk = apz.Suppress()
+    _check(sOk == true, "Suppress() succeeds when option is on")
+    _check(Infinity_GetOption(31, 10) == 0, "Suppress() clears option (31, 10) to 0")
+    _check(type(apz.record) == "table" and apz.record.original == onVal,
+        "Suppress() records original value " .. tostring(onVal))
+    _check(Infinity_GetINIValue("BuffBot", "AutoPauseRestore", -1) == onVal,
+        "Suppress() writes AutoPauseRestore=" .. tostring(onVal) .. " INI crash marker")
+
+    apz.Tick()
+    _check(Infinity_GetOption(31, 10) == 0 and apz.record ~= nil,
+        "Tick() leaves active suppression untouched")
+
+    local rOk = apz.Restore("test")
+    _check(rOk == true, "Restore() returns true")
+    _check(Infinity_GetOption(31, 10) == onVal,
+        "Restore() restores option (31, 10) to " .. tostring(onVal))
+    _check(apz.record == nil, "Restore() clears ownership record")
+    _check(Infinity_GetINIValue("BuffBot", "AutoPauseRestore", -1) == -1,
+        "Restore() clears AutoPauseRestore INI marker")
+    if type(Infinity_GetINIString) == "function" and type(Infinity_RemoveINIEntry) == "function" then
+        _check(Infinity_GetINIString("BuffBot", "AutoPauseRestore", "__absent__") == "__absent__",
+            "Restore() removes AutoPauseRestore INI entry cleanly")
+    end
+
+    -- Already off: no-op, Restore never turns it on
+    resetMarker()
+    Infinity_ChangeOption(31, 0, 10)
+    local offOk = apz.Suppress()
+    _check(offOk == true and apz.record == nil, "Suppress() is a no-op when option is already 0")
+    apz.Restore("already-off")
+    _check(Infinity_GetOption(31, 10) == 0, "Restore() keeps option off when it started off")
+
+    -- Mid-run external change is preserved
+    resetMarker()
+    Infinity_ChangeOption(31, 1, 10)
+    apz.Suppress()
+    Infinity_ChangeOption(31, 1, 10)
+    local extOk = apz.Restore("external")
+    _check(extOk == true and apz.record == nil and Infinity_GetOption(31, 10) == onVal,
+        "Restore() releases ownership without overwriting an outside change")
+
+    -- Crash-marker recovery on next tick (even when marker stores boolean 1)
+    resetMarker()
+    Infinity_ChangeOption(31, 0, 10)
+    Infinity_SetINIValue("BuffBot", "AutoPauseRestore", 1)
+    apz.Tick()
+    _check(Infinity_GetOption(31, 10) == onVal, "Tick() recovers interrupted run from INI marker")
+    _check(Infinity_GetINIValue("BuffBot", "AutoPauseRestore", -1) == -1,
+        "Tick() clears INI marker after crash recovery")
+
+    resetMarker()
+    return _summary("Auto-Pause Suppression")
+    end)
+end
+
 function BfBot.Test.RunAll()
     -- Open log file so output is captured
     BfBot._OpenLog()
@@ -7897,6 +8030,10 @@ function BfBot.Test.RunAll()
     local predictionOk = BfBot.Test.SummonPrediction()
     P("")
 
+    -- Phase: Auto-Pause: Spell Cast suppression & crash recovery (#121)
+    local apzOk = BfBot.Test.AutoPause()
+    P("")
+
     -- Summary
     P("========================================")
     P("  Fields: " .. (fieldsOk and "PASS" or "FAIL"))
@@ -7929,10 +8066,11 @@ function BfBot.Test.RunAll()
     P("  Plan Model:         " .. (planOk and "PASS" or "FAIL"))
     P("  Party Table:        " .. (recipientOk and "PASS" or "FAIL"))
     P("  Summon Prediction:  " .. (predictionOk and "PASS" or "FAIL"))
+    P("  Auto-Pause:         " .. (apzOk and "PASS" or "FAIL"))
     P("========================================")
     P("Log written to: " .. BfBot._logFile)
 
-    return fieldsOk and classOk and scanOk and persistOk and qcOk and ovrOk and exportOk and scanRefOk and tgtOk and combatOk and subwinOk and lockOk and summonOk and nameStripOk and lockOrderOk and pickerSortOk and selectionOk and movPanelOk and durRecOk and legacyInnateOk and themingOk and staleOk and itemsOk and watchdogOk and mpOk and eeexCompatOk and refreshOk and planOk and recipientOk and predictionOk
+    return fieldsOk and classOk and scanOk and persistOk and qcOk and ovrOk and exportOk and scanRefOk and tgtOk and combatOk and subwinOk and lockOk and summonOk and nameStripOk and lockOrderOk and pickerSortOk and selectionOk and movPanelOk and durRecOk and legacyInnateOk and themingOk and staleOk and itemsOk and watchdogOk and mpOk and eeexCompatOk and refreshOk and planOk and recipientOk and predictionOk and apzOk
     end)
 
     for _, problem in ipairs(problems) do

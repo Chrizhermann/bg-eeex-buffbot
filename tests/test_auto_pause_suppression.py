@@ -176,6 +176,48 @@ def test_restore_puts_the_players_value_back_and_clears_the_marker(apz):
     assert "restored (complete)" in apz.eval("logEntries[#logEntries]")
 
 
+def test_restore_removes_the_ini_entry_when_remove_api_exists(apz):
+    apz.execute("""
+        removed = {}
+        function Infinity_RemoveINIEntry(section, key)
+            assert(section == 'BuffBot' and key == 'AutoPauseRestore')
+            table.insert(removed, key)
+            marker = nil
+        end
+        assert(BfBot.Apz.Suppress('run'))
+        assert(BfBot.Apz.Restore('complete'))
+    """)
+    assert apz.eval("#removed") == 1
+    assert apz.eval("removed[1]") == "AutoPauseRestore"
+    assert apz.eval("marker == nil")
+    assert apz.eval("optionValue") == 1
+
+
+def test_bitmask_engine_option_roundtrips_and_recovers_boolean_marker(apz):
+    apz.execute("""
+        optionValue = 512
+        function Infinity_ChangeOption(id, value, panel)
+            assert(id == 31 and panel == 10)
+            changeCalls = changeCalls + 1
+            optionValue = (value ~= 0) and 512 or 0
+        end
+        assert(BfBot.Apz.Suppress('run'))
+        assert(optionValue == 0)
+        assert(marker == 512)
+        assert(BfBot.Apz.Restore('complete'))
+        assert(optionValue == 512)
+        assert(marker == -1)
+
+        -- Also verify a boolean 1 marker recovers against the 512 bitmask engine
+        optionValue = 0
+        marker = 1
+        BfBot.Apz.Tick()
+    """)
+    assert apz.eval("optionValue") == 512
+    assert apz.eval("marker") == -1
+    assert apz.eval("#warnings") == 1
+
+
 def test_a_value_someone_else_changed_is_not_overwritten(apz):
     apz.execute("""
         assert(BfBot.Apz.Suppress('run'))

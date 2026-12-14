@@ -32,9 +32,12 @@ order, then buffs the entire party in parallel.
   equip-use-restore for backpack items).
 - **Summons & clones:** Dedicated **Summons** tab configures Project Images,
   Simulacra, and allied spellcasting summons to run alone or alongside **Cast All**.
-- **2x / 4x speed & Quick Cast:** Accelerate single-player prebuffing (`Normal` /
-  `2x` / `4x`, automatically stopping on combat or UI popups), or use per-preset
-  **Quick Cast** (`Off` / `Long` / `All`) with Improved Alacrity.
+- **2x / 4x speed, Auto-Pause safety & Quick Cast:** Accelerate single-player prebuffing (`Normal` /
+  `2x` / `4x`, automatically stopping on combat or UI popups), run unattended even with
+  **Auto-Pause: Spell Cast** enabled (BuffBot temporarily suppresses only that setting
+  during a buff run and restores your value afterwards while keeping enemy/trap/injury
+  auto-pauses active), or use per-preset **Quick Cast** (`Off` / `Long` / `All`) with
+  Improved Alacrity.
 - **Smart active-buff handling:** Automatically skips active buffs, refreshes buffs
   about to expire (**Refresh Low**), or forces re-casts (**Force All**).
 - **Flexible control, themes & 9 languages:** 6 color schemes (Classic Enhanced

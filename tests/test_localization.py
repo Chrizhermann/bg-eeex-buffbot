@@ -890,6 +890,7 @@ def test_reason_registry_recognizer_and_producers_have_exact_parity():
         PERSIST_PATH,
         EXEC_PATH,
         ROOT / "buffbot/BfBotFst.lua",
+        ROOT / "buffbot/BfBotApz.lua",
         # The plan model is in this list so the guard covers it, not because
         # it produces codes: its rejections are the plain identifiers in
         # BfBot.Plan.REASON, which a view maps to text. Should a reason.* code

@@ -22,7 +22,7 @@ from lupa.luajit21 import LuaRuntime
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ["BfBotCor", "BfBotLoc", "BfBotThm", "BfBotCls", "BfBotExe",
-           "BfBotMp", "BfBotPer", "BfBotInn", "BfBotUI", "BfBotTst"]
+           "BfBotApz", "BfBotMp", "BfBotPer", "BfBotInn", "BfBotUI", "BfBotTst"]
 SOURCES = {name: (ROOT / f"buffbot/{name}.lua").read_text(encoding="utf-8")
            for name in MODULES}
 TEST_SOURCE = SOURCES["BfBotTst"]
@@ -49,6 +49,7 @@ GUARDED_PHASES = {
     # Seeds a predicted clone's summon preset through the UI helper, which
     # reaches GetSummonPreset.
     "SummonPrediction": "Summon Prediction",
+    "AutoPause": "Auto-Pause Suppression",
     "QuickCast": "Quick Cast",
     "StaleState": "Stale State",
 }
@@ -139,6 +140,17 @@ end
 Infinity_RemoveINIEntry = function(section, key)
     T_IniSection(section)[key] = nil
     T_IniWrites = T_IniWrites + 1
+end
+
+T_AutoPauseSpellCast = 512
+Infinity_GetOption = function(id, panel)
+    assert(id == 31 and panel == 10, "unexpected option " .. tostring(id) .. "/" .. tostring(panel))
+    return T_AutoPauseSpellCast
+end
+Infinity_ChangeOption = function(id, value, panel)
+    assert(id == 31 and panel == 10, "unexpected option " .. tostring(id) .. "/" .. tostring(panel))
+    T_AutoPauseSpellCast = (value ~= 0) and 512 or 0
+    T_Calls["Engine.ChangeOption"] = (T_Calls["Engine.ChangeOption"] or 0) + 1
 end
 
 T_Clock = 100000
@@ -454,6 +466,8 @@ function T_State()
     state.panel = table.concat({ tostring(BfBot.UI._panelX), tostring(BfBot.UI._panelY),
         tostring(BfBot.UI._panelW), tostring(BfBot.UI._panelH) }, ",")
     state.importGlobal = tostring(BfBot._import)
+    state.autoPauseSpellCast = tostring(T_AutoPauseSpellCast)
+    state.apzRecord = T_Canon(BfBot.Apz and BfBot.Apz.record)
     return state
 end
 
@@ -678,6 +692,7 @@ PHASE_CASES = [
                              "Persist.DeletePreset", "Persist.SetSpellTarget"], "",
                  id="Persist"),
     pytest.param("QuickCast", ["Persist.SetQuickCast"], "", id="QuickCast"),
+    pytest.param("AutoPause", ["Engine.ChangeOption"], "", id="AutoPause"),
     pytest.param("LegacyInnateCleanup", ["instant"], "", id="LegacyInnateCleanup"),
 ]
 
@@ -877,6 +892,9 @@ function T_Vandal()
     BfBot.Persist.SetPref("MpControlMode", "all")
     BfBot.Persist.SetPref("Theme", "bg1")
     Infinity_RemoveINIEntry("BuffBot", "CombatInterrupt")
+    Infinity_ChangeOption(31, 0, 10)
+    Infinity_SetINIValue("BuffBot", "AutoPauseRestore", 1)
+    BfBot.Apz.record = { original = 1, applied = 0 }
     BfBot.Theme._SetFontSize(1)
     BfBot.UI._ResetLayout()
     return true
@@ -918,7 +936,7 @@ def test_run_all_of_the_real_phases_leaves_the_players_state(world: LuaRuntime) 
                   "Persist.GetSummonPreset", "Persist.SetQuickCast", "Persist.SetOpt",
                   "Persist._Import", "Persist.SetRefreshBelow", "Persist.SetPref",
                   "Theme._SetFontSize", "UI._ResetLayout", "Exec._RecoverItemSwaps",
-                  "instant"]:
+                  "Engine.ChangeOption", "instant"]:
         assert calls(world, label) > 0, label
     run_queued(world)
     player.assert_untouched()
@@ -1073,6 +1091,7 @@ WRITERS = re.compile(
     r"|EEex_GetUDAux|Infinity_SetINI\w+|Infinity_RemoveINIEntry|os\.remove|io\.open"
     r"|BfBot\.Class\.SetOverride|BfBot\._overrides"
     r"|BfBot\.Exec\.(?:Start|Stop|_Complete|_ForceComplete|_SafetyTick|_RecoverItemSwaps)\b"
+    r"|BfBot\.Apz\.(?:Suppress|Restore|Recover|Tick)\b|Infinity_ChangeOption"
     r"|BfBot\.Theme\._SetFontSize"
     # Reached INDIRECTLY: these UI helpers write through Persist. Without
     # them a phase that only calls _EnsureSummonPreset looks writer-free

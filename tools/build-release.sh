@@ -23,9 +23,9 @@ mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 OUTPUT="$OUTPUT_DIR/$(basename "$OUTPUT")"
 
-if command -v python3 >/dev/null 2>&1; then
+if command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then
     PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1; then
+elif command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then
     PYTHON_BIN="python"
 else
     echo "ERROR: release packaging requires Python 3" >&2

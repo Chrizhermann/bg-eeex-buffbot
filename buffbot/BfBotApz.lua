@@ -60,6 +60,14 @@ local function writeOption(value)
     return (pcall(Infinity_ChangeOption, OPTION, value, PANEL))
 end
 
+--- Engine auto-pause options return their bitmask bit (e.g. 512 for option 31
+--- on 2.7.3.0) rather than 1, even when enabled via Infinity_ChangeOption(31, 1, 10).
+local function matchesState(actual, wanted)
+    if type(actual) ~= "number" or actual ~= actual then return false end
+    if wanted == 0 then return actual == 0 end
+    return actual ~= 0
+end
+
 --- Pending restore value from the ini, or nil when there is none.
 local function readMarker()
     if type(Infinity_GetINIValue) ~= "function" then return nil end
@@ -73,6 +81,14 @@ end
 local function writeMarker(value)
     if type(Infinity_SetINIValue) ~= "function" then return false end
     return (pcall(Infinity_SetINIValue, "BuffBot", MARKER_KEY, value))
+end
+
+local function clearMarker()
+    if type(Infinity_RemoveINIEntry) == "function" then
+        local ok = pcall(Infinity_RemoveINIEntry, "BuffBot", MARKER_KEY)
+        if ok and readMarker() == nil then return true end
+    end
+    return writeMarker(NO_MARKER)
 end
 
 --- Run-log line, same channel the executor's own INFO entries use. Falls back
@@ -113,7 +129,7 @@ function A.Recover()
         -- Only a value equal to what we wrote counts as ours: if the player has
         -- turned the option back on already, or another mod set something else,
         -- that choice stands and the marker is simply dropped.
-        if not writeOption(original) or readOption() ~= original then
+        if not writeOption(original) or not matchesState(readOption(), original) then
             if not A._recoverWarned then
                 A._recoverWarned = true
                 warn("Auto-pause: could not restore the spell-cast option after an"
@@ -124,7 +140,7 @@ function A.Recover()
         warn("Auto-pause: spell-cast pause restored after an interrupted run")
     end
     A._recoverWarned = false
-    writeMarker(NO_MARKER)
+    clearMarker()
     return true
 end
 
@@ -167,7 +183,7 @@ function A.Suppress()
         -- The build ignored the write (menu-only binding, another panel id).
         -- Give the player's value back and let the run keep the engine's pause.
         writeOption(original)
-        writeMarker(NO_MARKER)
+        clearMarker()
         warn("Auto-pause: the engine did not accept the spell-cast option change;"
             .. " a run will pause at every cast")
         return false
@@ -199,7 +215,7 @@ function A.Restore(reason)
     end
     local restored = false
     if current == record.applied then
-        if not writeOption(record.original) or readOption() ~= record.original then
+        if not writeOption(record.original) or not matchesState(readOption(), record.original) then
             record.retry = true
             if not record.warnedRestore then
                 record.warnedRestore = true
@@ -210,7 +226,7 @@ function A.Restore(reason)
         restored = true
     end
     A.record = nil
-    writeMarker(NO_MARKER)
+    clearMarker()
     if restored then
         info("Auto-pause: spell cast restored (" .. tostring(reason) .. ")")
     else

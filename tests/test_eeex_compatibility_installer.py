@@ -81,6 +81,7 @@ MAIN_OUTPUT_FILES = {
     "bfbot5e.lua",
     "bfbotexe.lua",
     "bfbotfst.lua",
+    "bfbotapz.lua",
     "bfbotmp.lua",
     "bfbotper.lua",
     "bfbotsum.lua",

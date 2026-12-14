@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Temporary suppression of Auto-Pause: Spell Cast during buff runs (`BfBotApz.lua`, `BfBotExe.lua`, `M_BfBot.lua`):** Contributed by [robvoid](https://github.com/robvoid) ([#121](https://github.com/Chrizhermann/bg-eeex-buffbot/issues/121), [#122](https://github.com/Chrizhermann/bg-eeex-buffbot/pull/122)). Clears only the engine's *Auto-Pause: Spell Cast* option (option `31`, panel `10`) for the duration of a buff run so queued casts continue unattended without spacebar presses while enemy-sighted, trap, injury, and per-character auto-pauses keep working. Restores the player's setting on completion, stop, watchdog timeout, or hard reset, preserves mid-run external changes, recovers interrupted runs on the next world tick via `[BuffBot] AutoPauseRestore` (cleaned via `Infinity_RemoveINIEntry`), and guards player state across `BfBot.Test.AutoPause()` / `BfBot.Test.RunAll()` (`BfBotTst.lua`).
+
+### Tested
+- Automated: 2,192 offline tests passed (including 28 auto-pause unit/exec tests in `tests/test_auto_pause_suppression.py`, 90 `RunAll` player-state guard tests against bitmask `512`, `tests/test_eeex_compatibility_installer.py` with WeiDU 249, and all 23 non-symlink release-archive & 9-language WeiDU 249 installer tests in `tests/test_release_package.py`; 1 optional Pillow art check skipped, and 3 Windows `os.symlink` negative tests in `test_release_package.py` deselected due to unprivileged `WinError 1314`).
+- Live: the headless in-game suite (`BfBot.Test.RunAll()`) in a disposable EET / BG2:EE 2.7.3.0 lab with EEex 1.3.1 passed all 31 phases with 0 failures (including `Auto-Pause Suppression`: 18/18 checks and post-suite restoration of option `(31, 10) = 512`), plus an unattended 4-cast `SpellRES` run (including two sequential casting-time-5 priest casts) completing 4/4 casts with *Auto-Pause: Spell Cast* enabled (`512` → `0` during the run → `512` on completion, `[BuffBot] AutoPauseRestore` cleanly removed via `Infinity_RemoveINIEntry`). Crash-kill mid-process and standalone BG:EE/SoD/IWD:EE binaries were verified offline and via `UI.MENU` option-ID inspection (`31`, panel `10`) rather than separate live engine launches.
+
 ## v1.17.1 (2026-12-11) — Multiplayer unassigned-caster read-only lock
 
 ### Fixed
