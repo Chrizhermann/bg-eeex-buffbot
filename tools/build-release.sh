@@ -71,6 +71,7 @@ buffbot_files = (
     "BfBot5e.lua",
     "BfBotExe.lua",
     "BfBotFst.lua",
+    "BfBotApz.lua",
     "BfBotMp.lua",
     "BfBotPer.lua",
     "BfBotSum.lua",

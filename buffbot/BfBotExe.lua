@@ -21,6 +21,19 @@ local function _advanceAction(key, caster)
         'EEex_LuaAction("BfBot.Exec._Advance([[%s]],%d)")', key, caster.advanceToken)
 end
 
+-- The auto-pause module owns one engine option across every exit path. It
+-- guards its own engine calls, but a failure there must never abort a lifecycle
+-- transition, so every call site goes through this. `reason` is the ownership
+-- label Restore logs ("stopped", "complete", "watchdog", ...).
+local function _apz(name, reason)
+    local apz = BfBot.Apz
+    if not apz or type(apz[name]) ~= "function" then return end
+    local ok, err = pcall(apz[name], reason)
+    if not ok then
+        BfBot._Warn("Auto-pause: " .. name .. " failed: " .. tostring(err))
+    end
+end
+
 -- State
 BfBot.Exec._state = "idle"       -- "idle" | "running" | "done" | "stopped"
 BfBot.Exec._casters = {}         -- {[casterKey] = {ref=..., queue={}, index=0, done=false, name=n, cheatBoundary=0, cheatApplied=false}}
@@ -1827,6 +1840,7 @@ end
 --- allowing the in-game test suite to capture its output around each subtest.
 function BfBot.Exec._HardReset()
     if BfBot.Fast then BfBot.Fast.Reset("execution reset") end
+    _apz("Restore", "execution reset")
     BfBot.Exec._state         = "idle"
     BfBot.Exec._casters       = {}
     BfBot.Exec._activeCasters = 0
@@ -1917,6 +1931,10 @@ function BfBot.Exec._Complete()
     -- never through cached userdata (see Stop() rationale).
     BfBot.Exec._StripCheatBuffs()
 
+    -- Hand the player's auto-pause option back before the run's last log lines,
+    -- so the exec log carries the restore with the summary it belongs to.
+    _apz("Restore", "complete")
+
     BfBot.Exec._state = "done"
     if BfBot.Fast then BfBot.Fast.CheckDone() end
     local cast = BfBot.Exec._castCount
@@ -1944,6 +1962,7 @@ end
 --- @param reason string: logged WARN explaining why the run was force-completed
 function BfBot.Exec._ForceComplete(reason)
     if BfBot.Fast then BfBot.Fast.Reset("execution timeout") end
+    _apz("Restore", "watchdog")
     -- Clean up lingering cheat buffs (see _Complete/Stop for the re-resolve rationale).
     BfBot.Exec._StripCheatBuffs()
 
@@ -2280,6 +2299,11 @@ function BfBot.Exec.Start(queue, qcMode, presetIdx, forceMode)
 
     BfBot._Print("[BuffBot] " .. casterCount .. " casters working in parallel")
 
+    -- The engine's own "Auto-Pause: Spell Cast" freezes the action queue this
+    -- run is driven by, once per cast. Suppress that one option for the run;
+    -- failure costs the suppression, never the run.
+    _apz("Suppress")
+
     -- Go — start ALL casters simultaneously
     BfBot.Exec._state = "running"
     BfBot.Exec._NoteProgress()  -- arm the watchdog timer
@@ -2293,6 +2317,7 @@ end
 --- Stop execution mid-queue.
 function BfBot.Exec.Stop()
     if BfBot.Fast then BfBot.Fast.Reset("stopped") end
+    _apz("Restore", "stopped")
     -- Fast-path recovery from save-reload mid-cast with party composition
     -- change (issue #38): hard-reset to idle without entering the cleanup
     -- loop — there's nothing to clean up because the buffs were applied to
@@ -2334,6 +2359,10 @@ function BfBot.Exec._SafetyTick()
     -- Fast-forward guards use wall time and must run before the normal
     -- two-second maintenance throttle, including while the world is paused.
     if BfBot.Fast then BfBot.Fast.Tick() end
+    -- Same reason: an auto-pause option a run could not hand back is retried
+    -- here, and an interrupted run's restore is finished on the first world
+    -- tick after a load.
+    _apz("Tick")
     -- Rate-limit: ~2 seconds between checks
     local now = Infinity_GetClockTicks()
     if now - BfBot.Exec._lastSafetyTick < 2000 then return end

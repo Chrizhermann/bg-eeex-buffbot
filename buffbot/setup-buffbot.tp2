@@ -377,6 +377,7 @@ COPY ~buffbot/BfBotScn.lua~  ~override~
 COPY ~buffbot/BfBot5e.lua~   ~override~
 COPY ~buffbot/BfBotExe.lua~  ~override~
 COPY ~buffbot/BfBotFst.lua~  ~override~
+COPY ~buffbot/BfBotApz.lua~  ~override~
 COPY ~buffbot/BfBotMp.lua~   ~override~
 COPY ~buffbot/BfBotPer.lua~  ~override~
 COPY ~buffbot/BfBotSum.lua~  ~override~

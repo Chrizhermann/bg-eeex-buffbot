@@ -25,6 +25,7 @@ Infinity_DoFile("BfBot5e")   -- 5E Spellcasting adapter (used by Scan + Exec)
 Infinity_DoFile("BfBotExe")  -- Execution engine (depends on Scan, _GetName)
 Infinity_DoFile("BfBotMp")   -- Multiplayer support / ownership probe (depends on _GetName)
 Infinity_DoFile("BfBotFst")  -- Optional temporary simulation speed (native casting)
+Infinity_DoFile("BfBotApz")  -- Auto-pause suppression for the duration of a run
 Infinity_DoFile("BfBotPer")  -- Persistence (depends on Scan, Class)
 Infinity_DoFile("BfBotSum")  -- Predicted books for casters not on the field yet
 Infinity_DoFile("BfBotPln")  -- Shared plan model (depends on Scan, Class, Exec, Persist)
@@ -33,6 +34,7 @@ BfBot.Persist.Init()         -- Register marshal handlers for save/load
 BfBot.Innate._EnsureSPLFiles()  -- Write the Quick Cast SPLs to override
 BfBot.Innate.Init()          -- Reset leftover-innate cleanup when a game ends
 BfBot.Fast.Init()            -- Restore temporary simulation speed on load/exit
+BfBot.Apz.Init()             -- Drop a run's auto-pause record when the game ends
 
 -- Late-join listener (issue #19): a summon spawning MID-RUN attaches to the
 -- running cast as its own caster. Thin wrapper — the guarded, testable body

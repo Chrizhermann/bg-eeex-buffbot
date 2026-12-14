@@ -50,6 +50,7 @@ BUFFBOT_RELEASE_FILES = {
     "buffbot/BfBotCor.lua",
     "buffbot/BfBotExe.lua",
     "buffbot/BfBotFst.lua",
+    "buffbot/BfBotApz.lua",
     "buffbot/BfBotInn.lua",
     "buffbot/BfBotLoc.lua",
     "buffbot/BfBotMp.lua",
