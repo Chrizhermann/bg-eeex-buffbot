@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.0 (2026-12-15) — Auto-Pause: Spell Cast suppression during buff runs
 
 ### Added
 - **Temporary suppression of Auto-Pause: Spell Cast during buff runs (`BfBotApz.lua`, `BfBotExe.lua`, `M_BfBot.lua`):** Contributed by [robvoid](https://github.com/robvoid) ([#121](https://github.com/Chrizhermann/bg-eeex-buffbot/issues/121), [#122](https://github.com/Chrizhermann/bg-eeex-buffbot/pull/122)). Clears only the engine's *Auto-Pause: Spell Cast* option (option `31`, panel `10`) for the duration of a buff run so queued casts continue unattended without spacebar presses while enemy-sighted, trap, injury, and per-character auto-pauses keep working. Restores the player's setting on completion, stop, watchdog timeout, or hard reset, preserves mid-run external changes, recovers interrupted runs on the next world tick via `[BuffBot] AutoPauseRestore` (cleaned via `Infinity_RemoveINIEntry`), and guards player state across `BfBot.Test.AutoPause()` / `BfBot.Test.RunAll()` (`BfBotTst.lua`).
