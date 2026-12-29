@@ -1129,16 +1129,40 @@ def test_release_changelog_records_final_automated_and_live_boundaries():
     flat = " ".join(current_normalized.split())
 
     assert current_release.startswith(
-        "v1.17.1 (2026-12-11) — Multiplayer unassigned-caster read-only lock"
+        "v1.18.1 (2026-12-29) — Discover memorized-only innates and spells"
     )
-    assert "bbremotelock" in flat
-    assert "importlegacy" in flat
-    assert "automated: 2,193 offline tests" in flat
+    assert "m_memorizedspells" in flat
+    assert "p_sp1d" in flat
+    assert "p_sp2d" in flat
+    assert "automated: 2,227 offline tests" in flat
     assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in flat
-    assert "all 30 phases passed and none failed" in flat
+    assert "all 31 phases passed and none failed" in flat
+    assert "exhausted (`count = 0`) retention" in flat
+    assert "full dusk npc mod install were not run live" in flat
+
+    apz_release = " ".join(
+        source.split("\n## v1.18.0 (2026-12-15)", 1)[1]
+        .split("\n## ", 1)[0].casefold().split())
+    assert apz_release.startswith(
+        "— auto-pause: spell cast suppression during buff runs"
+    )
+    assert "bfbotapz.lua" in apz_release
+    assert "all 31 phases with 0 failures" in apz_release
+
+    mp_lock_release = " ".join(
+        source.split("\n## v1.17.1 (2026-12-11)", 1)[1]
+        .split("\n## ", 1)[0].casefold().split())
+    assert mp_lock_release.startswith(
+        "— multiplayer unassigned-caster read-only lock"
+    )
+    assert "bbremotelock" in mp_lock_release
+    assert "importlegacy" in mp_lock_release
+    assert "automated: 2,193 offline tests" in mp_lock_release
+    assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in mp_lock_release
+    assert "all 30 phases passed and none failed" in mp_lock_release
     assert (
         "two live networked game instances over tcp/directplay were not run"
-        in flat
+        in mp_lock_release
     )
 
     themes_release = " ".join(

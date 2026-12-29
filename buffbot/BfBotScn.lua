@@ -742,6 +742,32 @@ function BfBot.Scan.GetCastableSpells(sprite)
     local count = 0
     local seen = {}
 
+    local function _addSpell(resref, ability)
+        if type(resref) ~= "string" or resref == "" then return end
+        local key = resref:upper()
+        if seen[key] then return end
+        -- Skip BuffBot's own resources (and the F12 preset innates earlier
+        -- versions granted).
+        if key:sub(1, 4) == "BFBT" then return end
+        seen[key] = resref
+
+        local entry
+        if BfBot.FiveE and BfBot.FiveE.IsWrapper
+            and BfBot.FiveE.IsWrapper(resref) then
+            -- The 5E overlay replaces wrappers with player spells. Keep their
+            -- presence even at zero count, without classifying their
+            -- bookkeeping effects.
+            entry = { resref = resref, kind = "spl", count = 0 }
+        else
+            -- SPL header + caster-level ability -> catalog entry
+            entry = _catalogEntryForResref(sprite, resref, ability)
+        end
+        if entry then
+            spells[resref] = entry
+            count = count + 1
+        end
+    end
+
     -- Phase 1: Build catalog from known spells iterators
     local iterators = {
         { fn = "EEex_Sprite_GetKnownMageSpellsWithAbilityIterator",   name = "mage" },
@@ -758,29 +784,7 @@ function BfBot.Scan.GetCastableSpells(sprite)
 
         local iterOk, iterErr = pcall(function()
             for lvl, idx, resref, ability in iterFn(sprite) do
-                if resref and resref ~= "" and not seen[resref] then
-                    -- Skip BuffBot's own resources (and the F12 preset
-                    -- innates earlier versions granted)
-                    if resref:sub(1, 4) ~= "BFBT" then
-                        seen[resref] = true
-
-                        local entry
-                        if BfBot.FiveE and BfBot.FiveE.IsWrapper
-                            and BfBot.FiveE.IsWrapper(resref) then
-                            -- The 5E overlay replaces wrappers with player
-                            -- spells. Keep their presence even at zero count,
-                            -- without classifying their bookkeeping effects.
-                            entry = { resref = resref, kind = "spl", count = 0 }
-                        else
-                            -- SPL header + caster-level ability -> catalog entry
-                            entry = _catalogEntryForResref(sprite, resref, ability)
-                        end
-                        if entry then
-                            spells[resref] = entry
-                            count = count + 1
-                        end
-                    end
-                end
+                _addSpell(resref, ability)
             end
         end)
 
@@ -791,14 +795,60 @@ function BfBot.Scan.GetCastableSpells(sprite)
         ::nextIter::
     end
 
-    -- Phase 2: Overlay slot counts from GetQuickButtons
+    -- Phase 1b: Walk memorized spell lists. CRE-baked innates (e.g. Dusk's
+    -- P_SP1D / P_SP2D) and many modded/SoD creatures store abilities directly
+    -- in m_memorizedSpells* with no matching entry in m_knownSpells*. Walking
+    -- memorized lists keeps them discoverable even when all daily uses are
+    -- spent (count = 0), matching known spells.
+    local memBooks = {
+        { field = "m_memorizedSpellsMage",   topLevel = 8, name = "mage" },
+        { field = "m_memorizedSpellsPriest", topLevel = 6, name = "priest" },
+        { field = "m_memorizedSpellsInnate", topLevel = 0, name = "innate" },
+    }
+    for _, book in ipairs(memBooks) do
+        local memOk, memArray = pcall(function() return sprite[book.field] end)
+        if memOk and memArray then
+            for level = 0, book.topLevel do
+                local lvlOk, levelList = pcall(function()
+                    return memArray:getReference(level)
+                end)
+                if lvlOk and levelList then
+                    local iterOk, iterErr = pcall(function()
+                        EEex_Utility_IterateCPtrList(levelList, function(mem)
+                            local resOk, resref = pcall(function()
+                                return mem.m_spellId:get()
+                            end)
+                            if resOk and resref and resref ~= "" then
+                                _addSpell(resref, nil)
+                            end
+                        end)
+                    end)
+                    if not iterOk then
+                        BfBot._Warn("memorized " .. book.name
+                            .. " list failed (L" .. level .. "): "
+                            .. tostring(iterErr))
+                    end
+                end
+            end
+        end
+    end
+
+    -- Phase 2: Overlay slot counts from GetQuickButtons. Also fall back to
+    -- cataloging any valid SPL button that was absent from both known and
+    -- memorized lists so castable F12/spell buttons are never silently dropped.
     local countMap, countsByType = _buildCountMap(sprite)
     for resref, slotCount in pairs(countMap) do
-        if spells[resref] then
-            spells[resref].count = slotCount
+        if type(resref) == "string" and resref ~= "" then
+            local key = resref:upper()
+            local catalogKey = spells[resref] and resref or seen[key]
+            if not catalogKey then
+                _addSpell(resref, nil)
+                catalogKey = spells[resref] and resref or seen[key]
+            end
+            if catalogKey and spells[catalogKey] then
+                spells[catalogKey].count = slotCount
+            end
         end
-        -- Spells in countMap but NOT in known iterators are engine-internal
-        -- or temporary — silently ignored (not part of the character's spellbook).
     end
 
     -- Phase 2b: 5E Spellcasting wrappers (no-op unless its d5zclons.2da is

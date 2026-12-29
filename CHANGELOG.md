@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.18.1 (2026-12-29) — Discover memorized-only innates and spells
+
+### Fixed
+- **Discover memorized-only innates and spells (`BfBotScn.lua`):** Characters and modded NPCs whose creature files store innate abilities or spells directly in `m_memorizedSpells*` without a matching entry in `m_knownSpells*` (such as Dusk NPC's *Infused Valor* `P_SP1D` and *Heroic Defense* `P_SP2D`) are now discovered by `BfBot.Scan.GetCastableSpells`. Phase 1b walks `m_memorizedSpellsMage`, `m_memorizedSpellsPriest`, and `m_memorizedSpellsInnate` (keeping such abilities visible even when all daily uses are spent at `count = 0`), and Phase 2 falls back to cataloging any remaining valid castable `GetQuickButtons` SPL entry (case-insensitively deduplicated while preserving `BFBT*` filtering and 5E wrapper handling).
+
+### Tested
+- Automated: 2,227 offline tests (including 4 new memorized-only / Dusk SPL regression tests in `tests/test_memorized_only_spells.py`).
+- Live: the headless in-game suite (`BfBot.Test.RunAll()`) in a BG2:EE 2.7.3.0 lab with EEex 1.3.1, all 31 phases passed and none failed, plus a live lab probe using Dusk's `P_Dusk.cre` spell tables (`known = 0`, memorized `P_SP1D` x3 and `P_SP2D` x3) confirming discovery, buff classification, preset auto-merge, `SpellRES` casting (`activeP2 = 13`, count `3 -> 2`), and exhausted (`count = 0`) retention. Alternate engine builds (BG:EE, SoD, IWD:EE) and the full Dusk NPC mod install were not run live.
+
 ## v1.18.0 (2026-12-15) — Auto-Pause: Spell Cast suppression during buff runs
 
 ### Added
