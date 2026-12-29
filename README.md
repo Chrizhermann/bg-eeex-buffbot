@@ -1,6 +1,6 @@
 # BuffBot
 
-In-game configurable party buff automation (spells, items, potions, summons, and presets)
+In-game configurable party buff automation (spells, gear, potions, scrolls, wands and summons)
 for **BG:EE**, **BG2:EE**, **EET**, and **IWD:EE** powered by **EEex**.
 
 **[BuffBot Guide](https://bg.chrizfader.org/buffbot)** · **[Latest Release](https://github.com/Chrizhermann/bg-eeex-buffbot/releases/latest)** · Built into **[Chriz Easy BG](https://bg.chrizfader.org/collection)** & **[Chriz Easy IWD](https://bg.chrizfader.org/iwd)**
@@ -12,7 +12,7 @@ for **BG:EE**, **BG2:EE**, **EET**, and **IWD:EE** powered by **EEex**.
 ## Part 1 — For Players
 
 Cast all your pre-battle buffs with one click. BuffBot scans each character's
-spellbook, items, and potions, lets you choose targets, repeat counts, and cast
+spellbook and inventory, lets you choose targets, repeat counts, and cast
 order, then buffs the entire party in parallel.
 
 [![BuffBot Showcase](https://img.youtube.com/vi/9fjnUKG1tfQ/maxresdefault.jpg)](https://www.youtube.com/watch?v=9fjnUKG1tfQ)
@@ -27,11 +27,13 @@ order, then buffs the entire party in parallel.
   defaults plus custom presets (create, rename, delete, copy across campaigns via Export/Import).
 - **Right-click gear quick-cast:** Right-click the actionbar gear icon to trigger
   any named party preset without opening the panel.
-- **Spells, items & potions:** Dynamically scans memorized, innate, HLA, and kit
-  spells alongside identified gear powers and backpack potions (optional temporary
-  equip-use-restore for backpack items).
-- **Summons & clones:** Dedicated **Summons** tab configures Project Images,
-  Simulacra, and allied spellcasting summons to run alone or alongside **Cast All**.
+- **Spells and items:** Scan memorized spells, innates, HLAs, kit spells, potions,
+  identified equipment powers, scrolls and wands. Each wand power has its own
+  entry and use count. Scrolls only cast the spell and never use Write Magic.
+- **Summons and familiars:** Choose a living party summon, familiar or seventh
+  companion mod using `EA=FAMILIAR` (3) as a target, even if it cannot cast.
+  Configure familiars with usable buffs, spellcasting summons, Project Images and
+  Simulacra under **Summons**. Packed or absent recipients are skipped.
 - **2x / 4x speed, Auto-Pause safety & Quick Cast:** Accelerate single-player prebuffing (`Normal` /
   `2x` / `4x`, automatically stopping on combat or UI popups), run unattended even with
   **Auto-Pause: Spell Cast** enabled (BuffBot temporarily suppresses only that setting
@@ -94,7 +96,9 @@ The panel's run-local **Active** button overrides it for one run (`BfBot.Exec.Se
 
 - **Items & potions:** In **EEex options → BuffBot → Inventory item use**, choose *Use
   from inventory* (default) or *Equip, use, and restore* (skips chest armor, unusable
-  gear, and duplicate resrefs; scrolls, wands, and containers are not scanned).
+  gear and duplicate resrefs). Scrolls and wands work directly from quick slots
+  and backpacks in either mode and use normal item timing. They can also target
+  summons and familiars. Items inside containers are not scanned.
 - **Summons & Project Image:** Set `SummonsJoinCast = 0` under `[BuffBot]` in
   `baldur.ini` to disable automatic summon casting during **Cast All**. Project Image
   casts are capped at 1 attempt and lock subsequent owner actions in that queue.

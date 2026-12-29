@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.19.0]
+
+### Added
+- **Scrolls and wands ([#123](https://github.com/Chrizhermann/bg-eeex-buffbot/issues/123)).** BuffBot lists usable, identified buff scrolls and individual wand powers with their remaining uses. Cast from quick slots or the backpack, choose targets and repeats, and skip active buffs. Scrolls use only the first power. Write Magic and Learn Spell are excluded even with a manual override.
+- **Familiars and seventh companions ([#124](https://github.com/Chrizhermann/bg-eeex-buffbot/issues/124)).** Familiars and mods using the FAMILIAR allegiance can receive buffs without a summoner link. The Summons tab shows familiars with available buffs, including usable items. Non-casting party summons can also receive buffs. Unrelated quest allies remain excluded.
+
+### Fixed
+- Saved summon targets now reach the cast queue and party plan by identity. A missing, dead or packed recipient is skipped. Existing v10 saves keep their presets.
+
+### Tested
+- 2,308 offline tests cover inventory powers, usability, target resolution, save compatibility and existing gameplay features.
+- In the BG2:EE 2.7.3.0 lab with EEex 1.3.1, all 31 phases passed and none failed. All 46 player-state fields compared before and after the run were identical.
+- Quick-slot and backpack casts spent one use, with no scribing. A two-power test wand spent only the selected charge. A familiar received Aid, a pseudo dragon cast Blur, and a saved scroll target resolved after a fresh-process reload. An unlinked EA 4 ally remained excluded.
+- Multiplayer, 5E Spellcasting, other game builds and third-party companion mods were not tested live for this version.
+
 ## v1.18.1 (2026-12-29) — Discover memorized-only innates and spells
 
 ### Fixed

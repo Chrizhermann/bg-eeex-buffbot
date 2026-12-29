@@ -364,64 +364,23 @@ def test_backpack_copy_does_not_hide_preferred_equipped_copy() -> None:
     assert found
 
 
-def test_quickslot_scrolls_and_wands_remain_deferred() -> None:
-    lua = LuaRuntime(unpack_returned_tuples=True)
-    lua.execute(
-        """
-        BfBot = {
-            Scan = {}, Class = {},
-            _cache = { scan = {} },
-            _Warn = function(_) end,
-        }
-        """
-    )
-    lua.execute(BITWISE)
-    lua.execute(SCAN_SOURCE)
-    facts = lua.execute(
-        """
-        local ability = { quickSlotIcon = { get = function() return "ICON" end } }
-        local headers = {
-            TESTWAND = { abilityCount = 1, itemType = 35, identifiedName = 1 },
-            TESTSCRL = { abilityCount = 1, itemType = 11, identifiedName = 2 },
-        }
-        local function item(resref)
-            return { m_flags = 1, pRes = { resref = { get = function() return resref end } } }
-        end
-        local slots = { [15] = item("TESTWAND"), [16] = item("TESTSCRL") }
-        local sprite = { m_equipment = { m_items = {
-            get = function(_, slot) return slots[slot] end,
-        } } }
+def test_quickslot_scrolls_and_wands_require_readable_usability() -> None:
+    from test_item_swap import _runtime
 
-        EEex_Sprite_GetPortraitIndex = function(_) return 0 end
-        EEex_Resource_Demand = function(resref, kind)
-            assert(kind == "ITM")
-            return headers[resref]
-        end
-        EEex_UDToPtr = function(_) return 100 end
-        EEex_ReadU16 = function(_) return 1 end
-        EEex_ReadU8 = function(address)
-            if address == 100 or address == 102 then return 3 end
-            assert(address == 100 + 0xC)
-            return 1
-        end
-        Infinity_FetchString = function(_) return "Deferred Item" end
-        BfBot.Scan._GetItemAbility = function() return ability end
-        BfBot.Class.Classify = function()
-            return { isBuff = true, isAoE = false, isSelfOnly = true }
-        end
-        BfBot.Class.GetDuration = function() return 30, nil, {} end
-        BfBot.Class.GetDurationCategory = function() return "short" end
-
+    facts = _runtime().execute(
+        """
+        defineItem("TESTSCRL", 11)
+        defineItem("TESTWAND", 35)
+        placeItem(15, "TESTSCRL")
+        placeItem(16, "TESTWAND")
+        EEex_Resource_Load2DA = function() return nil end
         local catalog = BfBot.Scan._BuildItemCatalog(sprite)
-        return {
-            wandAbsent = catalog.TESTWAND == nil,
-            scrollAbsent = catalog.TESTSCRL == nil,
-        }
+        sprite.getStat = function() error("unreadable") end
+        local unavailable = BfBot.Scan._BuildItemCatalog(sprite)
+        return catalog.TESTSCRL.itemSlot, catalog.TESTWAND.itemSlot, next(unavailable) == nil
         """
     )
-
-    assert facts["wandAbsent"]
-    assert facts["scrollAbsent"]
+    assert facts == (15, 16, True)
 
 
 def test_excluded_buff_item_remains_in_catalog_for_picker_recovery() -> None:

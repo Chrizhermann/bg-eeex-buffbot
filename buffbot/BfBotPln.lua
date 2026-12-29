@@ -87,9 +87,8 @@ function P.ActorKey(sprite)
     return "name:" .. BfBot._GetName(sprite)
 end
 
---- Recipients stay party-only. Casters additionally admit allied spellcasting
---- summons, keyed by their clone owner or scan identity — never by the spawn's
---- object ID, which is fresh for every summon.
+--- A summon's casting key is distinct from its sum:<identity> recipient
+--- key. Keys survive a new spawn, whose object ID is always fresh.
 function P.CasterKey(sprite, descriptor)
     if EEex_Sprite_GetPortraitIndex(sprite) ~= -1 then return P.ActorKey(sprite) end
     local entry = descriptor or BfBot.Scan.ClassifySummonSprite(sprite)
@@ -156,15 +155,17 @@ end
 -- ============================================================
 
 function P.SourceAllowed(snapshot, source, request)
-    if source.reason then return false, source.reason end
-    if request.source and request.source ~= source.actor then
-        return false, P.REASON.PREFERRED_CASTER_UNAVAILABLE
-    end
+    -- A missing recipient is unavailable to every source. Report that
+    -- consistently even when a later candidate is not the preferred caster.
     if request.target ~= "party" then
         local recipient = snapshot.actors[request.target]
         if not recipient then return false, P.REASON.RECIPIENT_UNAVAILABLE end
         if recipient.alive == false then return false, P.REASON.RECIPIENT_DEAD end
         if recipient.ambiguous then return false, P.REASON.RECIPIENT_AMBIGUOUS end
+    end
+    if source.reason then return false, source.reason end
+    if request.source and request.source ~= source.actor then
+        return false, P.REASON.PREFERRED_CASTER_UNAVAILABLE
     end
     if source.selfOnly and request.target ~= source.actor then
         return false, P.REASON.SELF_ONLY
@@ -384,9 +385,17 @@ function P.Snapshot()
     end
 
     if BfBot.Scan.GetAlliedSummons then
-        for _, entry in ipairs(BfBot.Scan.GetAlliedSummons()) do
-            local ref = { kind = "summon", oid = entry.oid, name = entry.name }
+        for _, entry in ipairs(BfBot.Scan.GetAlliedSummons(true)) do
+            local ref = { kind = "summon", oid = entry.oid, name = entry.name,
+                identity = entry.identity }
             local sprite = BfBot.Exec._ResolveCaster(ref)
+            -- Explicit recipients only. Keeping them out of order prevents
+            -- "all party" from expanding onto every familiar or summon.
+            local target = sprite and entry.identity and BfBot.Exec.SummonTarget(entry.identity)
+            if target and not snap.actors[target] then
+                snap.actors[target] = { key = target, name = entry.name,
+                    alive = BfBot.Exec._IsAlive(sprite), summonTarget = target }
+            end
             local fresh = sprite and BfBot.Scan.ClassifySummonSprite(sprite)
             local key = fresh and P.CasterKey(sprite, fresh)
             if key then
@@ -467,7 +476,7 @@ function P.Snapshot()
                     if row.kind == "itm"
                         and BfBot.Persist.GetPref("ItemUseMode") == "swap"
                         and itemSlot and itemSlot >= 18 and itemSlot <= 33
-                        and row.itemType ~= 9 then
+                        and row.itemType ~= 9 and row.itemType ~= 11 and row.itemType ~= 35 then
                         if actor.casterRef.kind == "summon" then
                             source.reason = P.REASON.SUMMON_ITEM_NOT_EQUIPPED
                         else
@@ -576,6 +585,8 @@ function P.ImportLegacy(snapshot, index)
                 for _, a in ipairs(snapshot.order) do
                     if a.slot == resolved.target - 1 then keys[1] = a.key end
                 end
+            elseif BfBot.Exec._SummonTargetIdentity(resolved.target) then
+                keys[1] = resolved.target
             end
             for _, target in ipairs(keys) do
                 if #requests >= P.MAX_REQUESTS then
@@ -621,8 +632,9 @@ function P.BuildQueue(snapshot, requests)
     for _, decision in ipairs(plan.decisions) do
         local source, request = decision.source, decision.request
         if source then
+            local actor = snapshot.actors[request.target]
             local target = request.target == "party" and "all"
-                or (snapshot.actors[request.target].slot + 1)
+                or actor.summonTarget or (actor.slot + 1)
             queue[#queue + 1] = {
                 casterRef = source.casterRef,
                 caster = source.slot,
@@ -791,21 +803,26 @@ function P.ByRecipient(snapshot, assignment)
     local order = P._CollapseDecisions(assignment)
 
     local recipients, byKey = {}, {}
-    for _, actor in ipairs(snapshot.order) do
+    local function addRecipient(actor)
         local recipient = { key = actor.key, name = actor.name,
             slot = actor.slot, actor = actor,
             entries = {}, planned = 0, short = 0 }
         recipients[#recipients + 1] = recipient
         byKey[actor.key] = recipient
     end
+    for _, actor in ipairs(snapshot.order) do addRecipient(actor) end
 
     for _, entry in ipairs(order) do
         local targets = {}
         if entry.partyWide then
-            for _, recipient in ipairs(recipients) do
-                targets[#targets + 1] = recipient
+            for index = 1, #snapshot.order do
+                targets[#targets + 1] = recipients[index]
             end
-        elseif byKey[entry.target] then
+        else
+            local actor = snapshot.actors and snapshot.actors[entry.target]
+            if actor and actor.summonTarget and not byKey[entry.target] then
+                addRecipient(actor)
+            end
             targets[1] = byKey[entry.target]
         end
         -- A request whose target left the party belongs to nobody. It is not
@@ -977,14 +994,21 @@ function P.ByGroup(snapshot, assignment)
     if not entries then return nil end
 
     -- What the player has chosen, found by group and by target.
-    local chosen = {}
+    local chosen, summons = {}, {}
     for _, entry in ipairs(entries) do
         local byTarget = chosen[entry.group]
         if not byTarget then
             byTarget = {}
             chosen[entry.group] = byTarget
         end
-        byTarget[entry.partyWide and "party" or entry.target] = entry
+        local target = entry.partyWide and "party" or entry.target
+        if not byTarget[target] and BfBot.Exec and BfBot.Exec._IsSummonTarget
+                and BfBot.Exec._IsSummonTarget(target) then
+            local list = summons[entry.group] or {}
+            list[#list + 1] = target
+            summons[entry.group] = list
+        end
+        byTarget[target] = entry
     end
 
     local lines = {}
@@ -1063,6 +1087,18 @@ function P.ByGroup(snapshot, assignment)
                 or nil,
             writeSlot = partySlot, writeResref = partyResref,
             writeKind = partyKind } }
+        -- Show only explicitly selected summons. A packed-away familiar
+        -- keeps its chip and owner so it can still be removed from a plan.
+        for _, keyTarget in ipairs(summons[key] or {}) do
+            local entry = chosen[key][keyTarget]
+            local actor = snapshot.actors[keyTarget]
+            local state, reason = P.CellState(entry, snapshot, sources, keyTarget)
+            local slot, resref, kind = P.CellWriteTarget(entry, snapshot, sources, keyTarget)
+            targets[#targets + 1] = { key = keyTarget, summonTarget = keyTarget,
+                name = actor and actor.name or BfBot.Exec._SummonTargetIdentity(keyTarget),
+                entry = entry, state = state, reason = reason,
+                writeSlot = slot, writeResref = resref, writeKind = kind }
+        end
         for _, member in ipairs(members) do
             targets[#targets + 1] = member
         end
@@ -1071,7 +1107,7 @@ function P.ByGroup(snapshot, assignment)
             local entry, state, reason = target.entry, target.state, target.reason
             line.recipients[#line.recipients + 1] = {
                 key = target.key, name = target.name, slot = target.slot,
-                party = target.party or nil,
+                party = target.party or nil, summonTarget = target.summonTarget,
                 writeSlot = target.writeSlot, writeResref = target.writeResref,
                 writeKind = target.writeKind,
                 state = state, reason = reason,

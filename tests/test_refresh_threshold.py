@@ -133,9 +133,6 @@ def exec_lua() -> LuaRuntime:
                 getSpellState = function(_, state) return T_States[state] end,
             }
             BfBot.Scan.Invalidate = function() end
-            BfBot.Scan.GetCastableSpells = function()
-                return { SPWI518 = { count = 1 } }
-            end
             BfBot.Exec._IsAlive = function() return true end
             BfBot.Exec._state = "running"
             BfBot.Exec._skipCount = 0
@@ -149,6 +146,9 @@ def exec_lua() -> LuaRuntime:
             }
             for key, value in pairs(overrides or {}) do
                 entry[key] = value
+            end
+            BfBot.Scan.GetCastableSpells = function()
+                return { [entry.resref] = { count = 1, kind = entry.kind } }
             end
             return entry, target
         end
@@ -955,13 +955,10 @@ def test_the_threshold_applies_to_a_multi_ability_items_effects_too(
         T_Ini.RefreshBelow = 60
         BfBot.Exec._forceMode = 0
         local overrides = {
-            kind = "itm", itemResref = "RING01", itemMultiAbility = 1,
+            resref = "itm:RING01:1", kind = "itm", itemResref = "RING01", itemMultiAbility = 1,
             leafResrefs = { "RING01" },
             itemEffects = { { opcode = 10, amount = 1, flags = 0 } },
         }
-        BfBot.Scan.GetCastableSpells = function()
-            return { SPWI518 = { count = 1 } }
-        end
         local nearlyGone = T_Entry({
             T_Effect("RING01", 9, { m_effectId = 10, m_effectAmount = 1 }),
         }, overrides)
@@ -975,6 +972,23 @@ def test_the_threshold_applies_to_a_multi_ability_items_effects_too(
     )
     assert facts["refreshCasts"] is True
     assert facts["skipCasts"] is False
+
+
+@pytest.mark.parametrize("queued,live", [("itm", "spl"), ("spl", "itm")])
+def test_rescan_cannot_switch_between_an_item_and_a_spell_with_the_same_key(
+    exec_lua: LuaRuntime, queued: str, live: str,
+) -> None:
+    exec_lua.globals().queued = queued
+    exec_lua.globals().live = live
+    assert exec_lua.execute(
+        """
+        local entry = T_Entry({}, {kind=queued})
+        BfBot.Scan.GetCastableSpells = function()
+            return { SPWI518 = { count = 1, kind = live } }
+        end
+        return BfBot.Exec._CheckEntry(entry, T_Caster)
+        """
+    ) is False
 
 
 def test_a_boolean_answer_from_an_overridden_check_is_treated_as_unknown(

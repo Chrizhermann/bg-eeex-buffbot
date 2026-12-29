@@ -256,16 +256,19 @@ function BfBot.Class._IterateFeatureBlocks(header, ability, fn)
     local count = ability[countField]
     if not count or count <= 0 then return end
 
+    local complete = true
     for i = 0, count - 1 do
         local ok, fb = pcall(BfBot.Class._GetFeatureBlock, header, ability, i)
         if ok and fb then
             local stop = fn(fb, i)
             if stop then return end
         else
+            complete = false
             BfBot._Warn("Feature block access failed at index " .. i
                 .. ": " .. tostring(fb))
         end
     end
+    return complete
 end
 
 -- Extract the sub-spell resref from an op=146 feature block. The resource
@@ -490,7 +493,7 @@ end
 -- Item Child-Spell Analysis
 -- ============================================================
 
--- Item powers may deliver their buffs through immediate opcode-146 children.
+-- Item powers can cast at a creature (146) or a point (148).
 -- Adapted from Zach Hopkins' BuffBot Redux (MIT). Targeting remains authoritative
 -- on the item ability: a child does not change who may activate the power.
 -- Breadth-first traversal visits each SPL once at its shortest depth, so
@@ -500,48 +503,76 @@ end
 -- An item child spell can have a harmless low-level header and a selection
 -- menu at a higher caster level. Classification is cached across casters, so
 -- inspect every child level for this unattended-casting restriction.
+-- The second result forbids Learn Spell even with a cached verdict or a
+-- manual override. Unreadable powers cannot safely be used unattended.
 function BfBot.Class._ItemOpensChoice(header, ability)
-    local pending = {{header = header, ability = ability, depth = 0}}
-    local seen, resourceCount = {}, 0
+    local pending = {{header = header, ability = ability}}
+    local seen, resourceCount, choice = {}, 0, false
     local index = 1
     while index <= #pending do
         local node = pending[index]
         index = index + 1
-        local choice = false
-        BfBot.Class._IterateFeatureBlocks(node.header, node.ability, function(fb)
+        local blocked = false
+        local complete = BfBot.Class._IterateFeatureBlocks(node.header, node.ability, function(fb)
             local opcode = fb[BfBot._fields.fb_opcode]
-            if opcode == 214 then choice = true; return true end
-            if opcode ~= 146 or node.depth >= 2 then return end
+            if opcode == 147 then blocked = true; return true end
+            if opcode == 214 then choice = true end
+            if opcode ~= 146 and opcode ~= 148 then return end
             local res = _subSpellRef(fb)
             local key = res and res:upper()
-            if not key or seen[key] or resourceCount >= 32 then return end
+            if not key or seen[key] then return end
+            if resourceCount >= 32 then blocked = true; return true end
             seen[key] = true
             resourceCount = resourceCount + 1
             local ok, childHeader = pcall(EEex_Resource_Demand, res, "SPL")
             if not ok or not childHeader then return end
-            for n = 0, math.min(tonumber(childHeader.abilityCount) or 1, 256) - 1 do
+            if (childHeader.castingEffectCount or 0) > 0 then
+                pending[#pending + 1] = {header = childHeader, ability = {
+                    [BfBot._fields.fb_start] = childHeader.castingStartingEffect,
+                    [BfBot._fields.fb_count] = childHeader.castingEffectCount,
+                }}
+            end
+            local count = tonumber(childHeader.abilityCount) or 1
+            if count > 256 then blocked = true; return true end
+            for n = 0, count - 1 do
                 local loaded, childAbility = pcall(function()
                     return childHeader:getAbility(n)
                 end)
-                if loaded and childAbility then
-                    pending[#pending + 1] = {header = childHeader,
-                        ability = childAbility, depth = node.depth + 1}
-                end
+                if not loaded or not childAbility then blocked = true; return true end
+                pending[#pending + 1] = {header = childHeader, ability = childAbility}
             end
         end)
-        if choice then return true end
+        if blocked or complete == false then return choice, true end
     end
-    return false
+    return choice, false
 end
 
-function BfBot.Class._ScoreItemOpcodes(header, ability, resref)
+-- A numerical bonus opcode can just as easily be a curse. The engine
+-- exposes negative modifiers as either signed or unsigned dwords.
+local _abilityScore = { [6]=true, [10]=true, [15]=true, [19]=true, [44]=true, [49]=true }
+local function _harmfulItemEffect(op, amount, mode)
+    local penalty = amount < 0 or amount >= 0x80000000
+    if _abilityScore[op] then
+        return (mode == 0 and penalty) or (mode == 1 and amount < 9)
+            or (mode == 2 and amount < 100)
+    end
+    if op == 22 or (op >= 33 and op <= 37) or op == 166 then
+        return mode == 0 and penalty
+    end
+    return (BfBot.Class._OPCODE_SCORES[op] or 0) == -3
+        or op == 221 or op == 230 or (op == 127 and mode >= 5)
+end
+
+function BfBot.Class._ScoreItemOpcodes(header, ability, resref, choice)
+    if choice == nil then choice = BfBot.Class._ItemOpensChoice(header, ability) end
+    local consumable = header.itemType == 11 or header.itemType == 35
     local queue = { { header = header, ability = ability, resref = resref,
         depth = 0, path = {} } }
     local seen, edges = {}, {}
     local score = 0
     local extras = { splstates = {}, selfReplace = false, isToggle = false,
         fbAoE = false, hasSubstantive = false, analysisIncomplete = false,
-        requiresSelection = BfBot.Class._ItemOpensChoice(header, ability) }
+        requiresSelection = choice }
     local index = 1
     while index <= #queue do
         local node = queue[index]
@@ -560,8 +591,22 @@ function BfBot.Class._ScoreItemOpcodes(header, ability, resref)
         if node.depth == 0 then extras.fbAoE = own.fbAoE end
 
         BfBot.Class._IterateFeatureBlocks(node.header, node.ability, function(fb)
-            if fb[BfBot._fields.fb_opcode] == 214 then extras.requiresSelection = true end
-            if fb[BfBot._fields.fb_opcode] ~= 146 then return end
+            local op = fb[BfBot._fields.fb_opcode]
+            if op == 214 then extras.requiresSelection = true end
+            if consumable then
+                local amount, mode = fb[BfBot._fields.fb_param1] or 0, fb[BfBot._fields.fb_param2] or 0
+                -- Friendly Monster Summoning tables. Hostile tables start at 5.
+                if op == 127 and mode >= 0 and mode <= 4 then
+                    score, extras.hasSubstantive = score + 3, true
+                end
+                -- A protection marker, forced weapon (Polymorph Other), or
+                -- negative MR modifier (Pierce Magic) is not a safe buff.
+                if _harmfulItemEffect(op, amount, mode)
+                    or (op == 111 and ability.actionType == 1 and fb[BfBot._fields.fb_target] == 2) then
+                    extras.offensive = true
+                end
+            end
+            if op ~= 146 and op ~= 148 then return end
             local child = _subSpellRef(fb)
             local key = child and child:upper()
             if node.depth > 0 and key then
@@ -741,7 +786,7 @@ function BfBot.Class.GetDuration(header, ability, _depth, _visited, _leafs, cast
 
         -- Hierarchical delivery: op=146 "Cast Spell" chains a sub-spell
         -- whose feature blocks carry the real timed effects. Recurse.
-        if opcode == 146 and _depth < 2 then
+        if (opcode == 146 or opcode == 148) and _depth < 2 then
             local subRes = _subSpellRef(fb)
             if not subRes then return end
             local childLevel = fb[BfBot._fields.fb_param1]
@@ -990,7 +1035,18 @@ end
 --- Full classification of a spell or item ability. Returns a ClassResult table.
 --- SPL results retain the legacy bare-resref cache key; ITM callers pass
 --- sourceKind="itm" so a same-resref SPL can never supply the item verdict.
-function BfBot.Class.Classify(resref, header, ability, sourceKind, catalogKey)
+function BfBot.Class.Classify(resref, header, ability, sourceKind, catalogKey, abilityIdx)
+    local choice
+    if sourceKind == "itm" then
+        if header.itemType == 11 and (abilityIdx ~= 0 or (catalogKey and catalogKey ~= resref
+                and catalogKey ~= "itm:" .. resref .. ":0")
+                or EEex_UDToPtr(ability) ~= EEex_UDToPtr(header) + header.abilityOffset) then
+            return nil
+        end
+        local blocked
+        choice, blocked = BfBot.Class._ItemOpensChoice(header, ability)
+        if blocked then return nil end
+    end
     -- An item's powers have independent classifications and overrides. Keep
     -- the actual resource for effect analysis (self references, wrappers).
     local identity = catalogKey or resref
@@ -1047,7 +1103,7 @@ function BfBot.Class.Classify(resref, header, ability, sourceKind, catalogKey)
         result.noSubstance = false
         result.friendlyFlag = false
         if sourceKind == "itm" then
-            result.requiresSelection = BfBot.Class._ItemOpensChoice(header, ability)
+            result.requiresSelection = choice
         end
 
         -- Duration computed per-sprite in scan entry, not here (classification is resref-level)
@@ -1082,7 +1138,7 @@ function BfBot.Class.Classify(resref, header, ability, sourceKind, catalogKey)
     local opcodeExtras
     local scoreOpcodes = sourceKind == "itm"
         and BfBot.Class._ScoreItemOpcodes or BfBot.Class.ScoreOpcodes
-    result.opcodeScore, opcodeExtras = scoreOpcodes(header, ability, resref)
+    result.opcodeScore, opcodeExtras = scoreOpcodes(header, ability, resref, choice)
     result.splstates = opcodeExtras.splstates
     result.selfReplace = opcodeExtras.selfReplace
     result.isToggle = opcodeExtras.isToggle
@@ -1152,7 +1208,7 @@ function BfBot.Class.Classify(resref, header, ability, sourceKind, catalogKey)
 
     -- An unresolved item graph needs manual inclusion. Discovering a variant
     -- cannot turn an incomplete automatic classification back into a buff.
-    if result.analysisIncomplete then
+    if result.analysisIncomplete or opcodeExtras.offensive then
         result.isBuff = false
         result.isAmbiguous = true
     end

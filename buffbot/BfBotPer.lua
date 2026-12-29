@@ -2364,7 +2364,7 @@ end
 
 --- Resolve a config target (tgt field) into one or more exec queue entries.
 -- Accepts both legacy slot strings ("1"-"6") and name strings ("Branwen").
--- @param tgt string|table: "s", "p", slot string, name string, or table of slot/name strings
+-- @param tgt string|table: "s", "p", slot, name, sum:<identity>, or ordered list
 -- @param caster number|table: party slot 0-5 (legacy party path — entries get
 --        `caster = slot`, byte-identical to the historical output) OR a
 --        pre-built caster-ref table (summon path, issue #19 — entries get
@@ -2387,47 +2387,30 @@ function BfBot.Persist._ResolveConfigTarget(tgt, caster, resref, pri)
         end
         return e
     end
+    local function resolve(value)
+        if value == "s" then return "self" end
+        if value == "p" then return "all" end
+        -- A summon identity is resolved in the current area by Exec, never
+        -- by party name, including when mixed with portraits in a list.
+        if BfBot.Exec and BfBot.Exec._IsSummonTarget
+                and BfBot.Exec._IsSummonTarget(value) then
+            return BfBot.Exec._SummonTargetIdentity(value) and value
+        end
+        local num = tonumber(value)
+        if num and num >= 1 and num <= 6 then return num end
+        local slot = BfBot.Persist._ResolveNameToSlot(value)
+        if slot then return slot + 1 end
+    end
     if type(tgt) == "table" then
         -- Ordered target list: one queue entry per target.
         -- Fractional sub-priority preserves target order within the spell
         -- after BuildQueueFromPreset sorts by pri (Lua sort is unstable).
-        local subPri = 0
-        for _, entry in ipairs(tgt) do
-            subPri = subPri + 1
-            local num = tonumber(entry)
-            if num and num >= 1 and num <= 6 then
-                -- Legacy slot string
-                table.insert(results, mkEntry(num, pri + subPri / 1000))
-            else
-                -- Name-based: resolve to slot
-                local resolved = BfBot.Persist._ResolveNameToSlot(entry)
-                if resolved then
-                    -- slot 0-5 → Player 1-6
-                    table.insert(results, mkEntry(resolved + 1, pri + subPri / 1000))
-                end
-                -- Unresolved names are skipped. If every configured target is
-                -- unresolved, the queue builder surfaces a build-time skip.
-            end
+        for index, entry in ipairs(tgt) do
+            local target = resolve(entry)
+            if target then table.insert(results, mkEntry(target, pri + index / 1000)) end
         end
     else
-        local target
-        if tgt == "s" then
-            target = "self"
-        elseif tgt == "p" then
-            target = "all"
-        else
-            local num = tonumber(tgt)
-            if num and num >= 1 and num <= 6 then
-                -- Legacy slot string
-                target = num
-            else
-                -- Name-based: resolve to slot
-                local resolved = BfBot.Persist._ResolveNameToSlot(tgt)
-                if resolved then
-                    target = resolved + 1
-                end
-            end
-        end
+        local target = resolve(tgt)
         -- Never turn a stale single-character target into a party-wide cast.
         if target ~= nil then
             table.insert(results, mkEntry(target, pri))
@@ -2867,7 +2850,8 @@ function BfBot.Persist.BuildQueueForSummon(summonEntry, presetIdx)
     end
 
     local casterRef = { kind = "summon", oid = summonEntry.oid,
-                        name = summonEntry.name }
+                        name = summonEntry.name, identity = summonEntry.identity }
+    local familiar = BfBot.Scan._IsFamiliar and BfBot.Scan._IsFamiliar(sprite)
 
     -- Collect enabled, castable spells with priority
     local entries = {}
@@ -2875,11 +2859,12 @@ function BfBot.Persist.BuildQueueForSummon(summonEntry, presetIdx)
     for resref, spellCfg in pairs(preset.spells) do
         if spellCfg.on == 1 then
             local scanData = castable[resref]
-            -- Summon presets are deliberately spell-only. The normal summon
-            -- scanner cannot produce item rows, but keep this guard here as a
-            -- last line of defense for synthetic seams and future callers that
-            -- resolve a party sprite through a summon-shaped reference.
-            if scanData and scanData.kind ~= "itm" and _Queueable(scanData) then
+            -- Only a live familiar may use items. Its explicit item key
+            -- keeps the v10 summon config free of kind fields and prevents
+            -- a spell preset from silently switching to a consumable.
+            if _Queueable(scanData) and (scanData.kind ~= "itm" or
+                    (familiar and resref:sub(1, 4) == "itm:"
+                        and scanData.requiresChoice ~= 1)) then
                 local resolved = BfBot.Persist._ResolveConfigTarget(
                     spellCfg.tgt, casterRef, resref, spellCfg.pri or 999)
                 if #resolved == 0 then
@@ -2923,14 +2908,19 @@ function BfBot.Persist.BuildQueueForSummon(summonEntry, presetIdx)
         local scanData = castable[e.spell]
         local spellCfg = preset.spells[e.spell]
         local durCat = scanData and scanData.durCat or "short"
-        local isCheat = (qc == 2)
-            or (qc == 1 and (durCat == "long" or durCat == "permanent"))
+        local item = scanData.kind == "itm"
+        local isCheat = not item and (qc == 2
+            or (qc == 1 and (durCat == "long" or durCat == "permanent")))
         table.insert(queue, {
             casterRef = e.casterRef,
             spell  = e.spell,
             target = e.target,
             durCat = durCat,
-            var    = spellCfg and spellCfg.var or nil,
+            var    = not item and spellCfg.var or nil,
+            kind   = scanData.kind or "spl",
+            itemResref = scanData.itemResref,
+            abilityIdx = scanData.abilityIdx,
+            leafResrefs = scanData.leafResrefs,
             rep    = BfBot.Persist._NormalizeSpellRepeat(e.rep),
             cheat  = isCheat and 1 or 0,  -- explicit 0: own qc beats run qcMode
         })
