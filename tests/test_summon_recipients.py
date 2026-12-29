@@ -95,6 +95,13 @@ EEex_AIBase_GetStoredScriptingTarget = function(aiBase, key)
 end
 
 BfBot.Scan.GetAlliedSummons = function() return T_Summons end
+BfBot.Scan._InLeaderArea = function(sprite) return sprite ~= nil end
+BfBot.Scan.ClassifySummonSprite = function(sprite, recipient)
+    assert(recipient)
+    for _, summon in ipairs(T_Summons) do
+        if summon.sprite == sprite then return summon end
+    end
+end
 BfBot.Scan.GetCastableSpells = function() return {}, 0 end
 BfBot.Scan.Invalidate = function() end
 
@@ -156,7 +163,8 @@ function T_Entry(overrides)
         resref = "SPPR201", kind = "spl", spellName = "Barkskin",
         targetObj = 'EEex_Target("' .. BfBot.Exec.SUMMON_TARGET_KEY .. '")',
         targetName = "Planetar",
-        targetRef = { kind = "summon", oid = 4242, name = "Planetar" },
+        targetRef = { kind = "summon", oid = 4242, name = "Planetar",
+                      identity = "cre:planetar" },
         targetIsSummon = true,
         splstates = {}, rep = 1,
     }
@@ -277,6 +285,8 @@ def test_a_summon_target_resolves_to_that_summon(lua: LuaRuntime) -> None:
     assert str(row["targetName"]) == "Planetar"
     assert row["targetRef"]["kind"] == "summon"
     assert row["targetRef"]["oid"] == 4242
+    assert row["targetRef"]["identity"] == "cre:planetar"
+    assert row["targetSprite"] is None
 
 
 def test_the_target_object_is_the_stored_key_not_a_player_slot(

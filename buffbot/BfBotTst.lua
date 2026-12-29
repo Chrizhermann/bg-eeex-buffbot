@@ -6826,11 +6826,19 @@ function BfBot.Test.PlanModel()
         return _summary("Plan Model")
     end
 
-    -- A party exists, so the snapshot has to see it.
+    -- Only portraits participate in party-wide expansion. Explicit summon
+    -- targets are also addressable, without taking a seventh portrait slot.
     local partyCount = 0
-    for _ in pairs(snap.actors) do partyCount = partyCount + 1 end
+    for key in pairs(snap.actors) do
+        if not BfBot.Exec._IsSummonTarget(key) then partyCount = partyCount + 1 end
+    end
     _check(partyCount > 0, "snapshot found " .. partyCount .. " party member(s)")
-    _check(#snap.order == partyCount, "order list matches the actor table")
+    _check(#snap.order == partyCount, "order list matches the party actors")
+    for _, actor in ipairs(snap.order) do
+        if not snap.actors[actor.key] or BfBot.Exec._IsSummonTarget(actor.key) then
+            _nok("order list includes a non-party actor: " .. tostring(actor.key))
+        end
+    end
 
     -- Every actor is addressable, and the protagonist is keyed by join order.
     local sawProtagonist = false
@@ -6839,7 +6847,12 @@ function BfBot.Test.PlanModel()
         if type(actor.name) ~= "string" or actor.name == "" then
             _nok("actor " .. tostring(key) .. " has no name")
         end
-        if actor.slot == nil or actor.slot < 0 or actor.slot > 5 then
+        if BfBot.Exec._IsSummonTarget(key) then
+            if actor.slot ~= nil or actor.summonTarget ~= key
+                    or not BfBot.Exec._SummonTargetIdentity(key) then
+                _nok("invalid summon recipient: " .. tostring(key))
+            end
+        elseif actor.slot == nil or actor.slot < 0 or actor.slot > 5 then
             _nok("actor " .. tostring(key) .. " has an impossible slot")
         end
     end
@@ -6978,16 +6991,22 @@ function BfBot.Test.PlanModel()
             _nok("ImportLegacy failed: " .. tostring(migrated))
         elseif migrated then
             _ok("preset " .. active .. " migrated to " .. #migrated .. " request(s)")
-            -- Every migrated request has to be addressable in this snapshot.
+            -- A familiar may be packed away. Its saved key must survive as
+            -- an unavailable recipient, never turn into another target.
             local bad = 0
             for _, request in ipairs(migrated) do
                 if not snap.groups[request.group] then bad = bad + 1 end
                 if request.target ~= "party" and not snap.actors[request.target] then
-                    bad = bad + 1
+                    local allowed, why = BfBot.Plan.SourceAllowed(
+                        snap, { actor = request.source }, request)
+                    if not BfBot.Exec._SummonTargetIdentity(request.target)
+                            or allowed or why ~= BfBot.Plan.REASON.RECIPIENT_UNAVAILABLE then
+                        bad = bad + 1
+                    end
                 end
                 if request.manual == nil then bad = bad + 1 end
             end
-            _check(bad == 0, "every migrated request names a live group and target")
+            _check(bad == 0, "every migrated request has a group and a valid target key")
         else
             -- A refusal is a correct outcome, not a failure: it means a
             -- configured spell or recipient is genuinely gone.
@@ -8651,7 +8670,8 @@ function BfBot.Test.Persist()
                 formatOk = false
             end
             local t = entry.target
-            if t ~= "self" and t ~= "all" and (type(t) ~= "number" or t < 1 or t > 6) then
+            if t ~= "self" and t ~= "all" and not BfBot.Exec._SummonTargetIdentity(t)
+                    and (type(t) ~= "number" or t < 1 or t > 6) then
                 _nok("Entry " .. i .. ": bad target=" .. tostring(t))
                 formatOk = false
             end

@@ -110,7 +110,8 @@ def lua() -> LuaRuntime:
         -- cost ordering (origin check first) is testable.
         BfBot.Scan.GetCastableSpells = function(sprite)
             scanCalls[#scanCalls + 1] = sprite._name
-            return {}, sprite._spells
+            return { BUFF = { class = { isBuff = true }, count = sprite._spells } },
+                sprite._spells
         end
         """
     )

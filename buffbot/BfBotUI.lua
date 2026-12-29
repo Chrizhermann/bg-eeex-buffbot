@@ -2122,6 +2122,10 @@ function BfBot.UI._OnOpen()
             end
         end
     end
+    -- Invalidate before discovery. A familiar's last charge or innate may
+    -- have been spent (or replenished) since it last had a caster tab.
+    BfBot.Scan.InvalidateAll()
+    BfBot.UI._RefreshRecipientLabels()
     -- Summons view: re-sweep the list on every open (summons come and go
     -- between opens; the selection re-establishes identity-stably)
     if BfBot.UI._view == "summons" then
@@ -2134,8 +2138,6 @@ function BfBot.UI._OnOpen()
         BfBot.UI._view = "party"
         BfBot.UI._charSlot = 0
     end
-    -- Invalidate all scan caches on panel open (party may have changed)
-    BfBot.Scan.InvalidateAll()
     BfBot.UI._Refresh()
 end
 
@@ -2455,7 +2457,10 @@ function BfBot.UI._BuildSpellRows(sprite, preset, castable, ovr)
         -- Imported item settings are retained in persistence while the item
         -- is absent, but they have no row until the scanner sees the item
         -- again. Absent spells still load SPL metadata and remain visible.
-        if spellCfg.kind ~= "itm" or castable[resref] then
+        -- The v10 summon schema has no kind. All familiar item keys
+        -- include the ability index, even for ability zero.
+        local item = spellCfg.kind == "itm" or resref:sub(1, 4) == "itm:"
+        if not item or castable[resref] then
         local rep = BfBot.Persist._NormalizeSpellRepeat(spellCfg.rep)
         local scan = castable[resref]
         local name = resref
@@ -2694,11 +2699,11 @@ function BfBot.UI._RefreshSummonsView()
     end
     for resref, scan in pairs(castable) do
         if not preset.spells[resref] and scan.class and scan.class.isBuff
-           and scan.count > 0 then
+           and scan.count > 0 and scan.requiresChoice ~= 1 then
             maxPri = maxPri + 1
             preset.spells[resref] = {
                 on = 0,
-                tgt = (scan.class.defaultTarget == "s") and "s" or "p",
+                tgt = (scan.kind == "itm" or scan.class.defaultTarget == "s") and "s" or "p",
                 pri = maxPri,
                 rep = 1,
             }
@@ -2952,6 +2957,24 @@ end
 -- Target Picking (ordered priority list with visual reordering)
 -- ============================================================
 
+--- Populate saved target labels on first open, before any picker has run.
+--- When opening the picker, also append the live, unchecked identities.
+function BfBot.UI._RefreshRecipientLabels(checkedNames)
+    buffbot_pickerLabels = {}
+    local okSummons, summons = pcall(BfBot.Scan.GetAlliedSummons, true)
+    if okSummons and type(summons) == "table" then
+        for _, summon in ipairs(summons) do
+            local value = BfBot.Exec.SummonTarget(summon.identity)
+            if value and not buffbot_pickerLabels[value] then
+                buffbot_pickerLabels[value] = summon.name or summon.identity
+                if checkedNames and not checkedNames[value] then
+                    table.insert(buffbot_pickerOrder, value)
+                end
+            end
+        end
+    end
+end
+
 --- Open the target picker for a spell row.
 function BfBot.UI.OpenTargets(row)
     local entry = buffbot_spellTable[row]
@@ -2985,7 +3008,6 @@ function BfBot.UI.OpenTargets(row)
     -- then unchecked party members (in portrait order).
     buffbot_pickerOrder = {}
     buffbot_pickerChecked = {}
-    buffbot_pickerLabels = {}
 
     local tgt = entry.tgt
     local checkedNames = {}
@@ -3017,18 +3039,7 @@ function BfBot.UI.OpenTargets(row)
     -- A checked summon target whose summon is gone keeps its row: it was
     -- added above with the stored targets, so the player can see what the
     -- preset still asks for and untick it. It is not re-offered here.
-    local okSummons, summons = pcall(BfBot.Scan.GetAlliedSummons)
-    if okSummons and type(summons) == "table" then
-        for _, summon in ipairs(summons) do
-            local value = BfBot.Exec.SummonTarget(summon.identity)
-            if value then
-                buffbot_pickerLabels[value] = summon.name or summon.identity
-                if not checkedNames[value] then
-                    table.insert(buffbot_pickerOrder, value)
-                end
-            end
-        end
-    end
+    BfBot.UI._RefreshRecipientLabels(checkedNames)
 
     Infinity_PushMenu("BUFFBOT_TARGETS")
 end
@@ -3045,7 +3056,7 @@ end
 --- A character's value is its name, so it is its own label. A summon's value
 --- is `sum:<identity>`, which is a key, not something to show a player --
 --- `sum:clone:Jaheira` means "the clone Jaheira made". The readable name is
---- collected when the picker opens, while the summon is in hand; the
+--- collected on panel and picker open, while the summon is in hand; the
 --- identity is the fallback, because a summon that expired between opening
 --- the picker and drawing it should still show which row it was.
 function BfBot.UI._PickerLabel(value)
@@ -5634,6 +5645,7 @@ function BfBot.UI._BuildPartyRows(lines, query)
                 if index > BfBot.UI.MAX_CHIPS then break end
                 chips[index] = {
                     party = recipient.party and 1 or nil,
+                    summonTarget = recipient.summonTarget,
                     slot = recipient.slot,
                     name = recipient.party
                         and BfBot.L10N.Get("ui.party.whole_party")
@@ -5870,6 +5882,10 @@ function BfBot.UI.ToggleRecipient(rowNumber, index)
             { buff = row.name }))
         return
     end
+    if not BfBot.UI._IsSpriteEditable(sprite) then
+        BfBot.UI._DisplayRemoteControlBlocked(BfBot._GetName(sprite))
+        return
+    end
 
     local preset = BfBot.UI._presetIdx
     local chosen = BfBot.Plan.IsChosen(chip.state)
@@ -5880,7 +5896,7 @@ function BfBot.UI.ToggleRecipient(rowNumber, index)
     _withMpGuestBatch(function()
         if chosen then
             local target = chip.party and nil
-                or BfBot.UI._TargetWithout(current, chip.name)
+                or BfBot.UI._TargetWithout(current, chip.summonTarget or chip.name)
             if chip.party or target == nil then
                 -- Nobody left to cast at: switch the entry off rather than write
                 -- an empty target the planner would have to reject.
@@ -5895,7 +5911,7 @@ function BfBot.UI.ToggleRecipient(rowNumber, index)
                 chip.writeKind)
             BfBot.Persist.SetSpellTarget(sprite, preset, chip.writeResref,
                 chip.party and "p"
-                    or BfBot.UI._TargetWith(current, chip.name))
+                    or BfBot.UI._TargetWith(current, chip.summonTarget or chip.name))
         end
     end)
     BfBot.UI._Refresh()

@@ -22,16 +22,31 @@ BfBot.Scan._SLOT_WEAPON_MAX = 38  --   indexes m_items directly; verified: STAF1
 BfBot.Scan._ITEM_COUNT_OFF = 0x1C -- CItem: count/charges u16 (no named field)
 BfBot.Scan._ABIL_TARGET_OFF = 0xC -- Item_ability_st: target byte (== ability.actionType)
 BfBot.Scan._CAT_POTION = 9        -- Item_Header_st.itemType
-BfBot.Scan._CAT_SCROLL = 11       -- deferred by issue #21
-BfBot.Scan._CAT_WAND = 35         -- deferred by issue #21
+BfBot.Scan._CAT_SCROLL = 11
+BfBot.Scan._CAT_WAND = 35
+
+function BfBot.Scan._IsScrollOrWand(itemType)
+    return itemType == BfBot.Scan._CAT_SCROLL or itemType == BfBot.Scan._CAT_WAND
+end
 
 --- Get item ability i via manual pointer arithmetic.
 -- Item_Header_st:getAbility(i) is BUGGED in EEex (stride uses header sizeof=114
 -- instead of ability sizeof=56) — garbage for i >= 1. Verified 2026-07-03 on STAF11.
 function BfBot.Scan._GetItemAbility(header, i)
-    return EEex_PtrToUD(
+    if header.itemType == BfBot.Scan._CAT_SCROLL and i ~= 0 then return nil end
+    local ability = EEex_PtrToUD(
         EEex_UDToPtr(header) + header.abilityOffset + Item_ability_st.sizeof * i,
         "Item_ability_st")
+    if ability and BfBot.Scan._IsScrollOrWand(header.itemType) then
+        -- Reject even a modded first power with Learn Spell before it
+        -- reaches classification, the tooltip lookup or manual Add.
+        local learns = false
+        local complete = BfBot.Class._IterateFeatureBlocks(header, ability, function(fb)
+            if fb[BfBot._fields.fb_opcode] == 147 then learns = true; return true end
+        end)
+        if learns or complete == false then return nil end
+    end
+    return ability
 end
 
 --- Safe strref lookup — skips invalid/dummy strrefs (0, -1, 0xFFFFFFFF, SR's 9999999).
@@ -351,13 +366,70 @@ local _itemRaceMasks = {
     [5]=0x04000000, [6]=0x10000000, [7]=0x80000000,
 }
 
--- XEquipItem bypasses the inventory UI's eligibility checks. Cover normal
--- restrictions here; unknown custom conditional usability is not guessed.
-function BfBot.Scan._CanWearItem(sprite, header)
+-- Item actions bypass the inventory UI. Resolve ordinary op319 IDS tests
+-- and EEex's stat-based SPLPROT modes. Unknown predicates stay unavailable,
+-- including for a character with Use Any Item.
+local function _passesUsabilityEffect(sprite, address)
+    local power = EEex_ReadU8(address + 3)
+    local value, selector = EEex_ReadU32(address + 4), EEex_ReadU32(address + 8)
+    local matches
+    if power == 0 or power == 1 then
+        local fields = { [2]="m_EnemyAlly", [3]="m_General", [4]="m_Race",
+            [5]="m_Class", [6]="m_Specifics", [7]="m_Gender", [8]="m_Alignment" }
+        if fields[selector] then
+            local actual = sprite.m_typeAI[fields[selector]]
+            if type(actual) ~= "number" then return false end
+            if selector == 8 and value % 16 == 0 then actual = BfBot._BAnd(actual, 0xF0)
+            elseif selector == 8 and value < 16 then actual = actual % 16 end
+            matches = actual == value
+        elseif selector == 9 then
+            matches = sprite:getStat(152) % 0x100000000 == value
+        elseif selector == 11 then
+            local dv = EEex_PtrToUD(address, "Item_effect_st").res:get()
+            matches = sprite.m_scriptName:get():upper() == dv:upper()
+        end
+    elseif power == 2 or power == 3 then
+        local rules = EEex_Resource_Load2DA("SPLPROT")
+        local _, rows = rules:getDimensions()
+        if selector >= rows then return false end
+        local stat = tonumber(rules:getAtPoint(0, selector))
+        local expected = tonumber(rules:getAtPoint(1, selector))
+        local relation = tonumber(rules:getAtPoint(2, selector))
+        if not stat or stat < 1 or stat > 255 or not expected then return false end
+        if expected == -1 then expected = value end
+        local actual = sprite:getStat(stat)
+        matches = ({ [0]=actual <= expected, actual == expected, actual < expected,
+            actual > expected, actual >= expected, actual ~= expected })[relation]
+    end
+    return matches ~= nil and matches == (power == 1 or power == 3)
+end
+
+local _restrictedUsers = {}
+local function _allowedUser(sprite, resref)
+    if not resref then return true end
+    if _restrictedUsers[resref] == nil then
+        local rules = EEex_Resource_Load2DA("ITEM_USE")
+        local row = rules and rules:findRowLabel(resref) or -1
+        local flags = row >= 0 and tonumber(rules:getAtPoint(2, row)) or 0
+        _restrictedUsers[resref] = BfBot._BAnd(flags, 2) ~= 0
+            and rules:getAtPoint(0, row):upper() or false
+    end
+    local user = _restrictedUsers[resref]
+    return not user or sprite.m_scriptName:get():upper() == user
+end
+
+function BfBot.Scan._CanWearItem(sprite, header, resref)
     local ok, allowed, reason = pcall(function()
         local ptr = EEex_UDToPtr(header)
+        local power = BfBot.Scan._IsScrollOrWand(header.itemType)
+        -- STATS.IDS USE_ANY_ITEM = 191 (302 is the opcode). Minimum
+        -- attributes/level and explicit item restrictions still apply.
+        local uai = power and (sprite:getStat(191) or 0) ~= 0
+        if power and not _allowedUser(sprite, resref) then
+            return false, "item restricted to another character"
+        end
         local restrictions = EEex_ReadU32(ptr + 0x1E)
-        if restrictions ~= 0 then
+        if not uai and restrictions ~= 0 then
             local ai = sprite.m_typeAI
             local cls, race, alignment = ai.m_Class, ai.m_Race, ai.m_Alignment
             local ethic = ({ [1]=0x10, [2]=0x20, [3]=0x01 })[math.floor(alignment / 16)]
@@ -373,13 +445,13 @@ function BfBot.Scan._CanWearItem(sprite, header)
         local kits = BfBot._BOr(BfBot._BLShift(EEex_ReadU8(ptr + 0x29), 24),
             BfBot._BLShift(EEex_ReadU8(ptr + 0x2B), 16),
             BfBot._BLShift(EEex_ReadU8(ptr + 0x2D), 8), EEex_ReadU8(ptr + 0x2F))
-        if kits ~= 0 then
+        if not uai and kits ~= 0 then
             local kit = sprite:getStat(152)
-            -- TRUECLASS / MAGESCHOOL_GENERALIST has no KITLIST row. Its
-            -- usability mask is still 0x4000 (ITM 0x2D bit 6: no kit), so
-            -- recognizing it must not bypass explicitly restricted items.
-            if kit == 0x4000 then
-                if BfBot._BAnd(kits, 0x4000) ~= 0 then
+            -- Generalists have no opposition school. For consumables,
+            -- KITLIST's shared 0x4000 usability bit belongs to EE kits.
+            -- Retain the conservative equipment-swap policy separately.
+            if kit == 0x4000 or (power and kit == 0) then
+                if not power and BfBot._BAnd(kits, 0x4000) ~= 0 then
                     return false, "item kit restriction"
                 end
             else
@@ -389,7 +461,8 @@ function BfBot.Scan._CanWearItem(sprite, header)
                 local _, rows = table2da:getDimensions()
                 local found = false
                 for y = 0, rows - 1 do
-                    if tonumber(table2da:getAtPoint(idCol, y)) == kit then
+                    local id = tonumber(table2da:getAtPoint(idCol, y))
+                    if id and id % 0x100000000 == kit % 0x100000000 then
                         local mask = tonumber(table2da:getAtPoint(maskCol, y))
                         if not mask or BfBot._BAnd(kits, mask) ~= 0 then
                             return false, "item kit restriction"
@@ -427,7 +500,9 @@ function BfBot.Scan._CanWearItem(sprite, header)
         -- Equipping effects can impose mod-defined SPLPROT usability.
         local start, count = EEex_ReadU16(ptr + 0x6E), EEex_ReadU16(ptr + 0x70)
         for i = start, start + count - 1 do
-            if EEex_ReadU16(ptr + header.effectsOffset + i * Item_effect_st.sizeof) == 319 then
+            local address = ptr + header.effectsOffset + i * Item_effect_st.sizeof
+            if EEex_ReadU16(address) == 319
+                and (not power or not _passesUsabilityEffect(sprite, address)) then
                 return false, "conditional item usability; equip manually"
             end
         end
@@ -571,14 +646,12 @@ end
 function BfBot.Scan._BuildItemCatalog(sprite)
     local items = {}
 
-    -- Items are a party-only source in schema v10. Summon discovery and the
-    -- summons view reuse GetCastableSpells(), so fail closed here before
-    -- touching inventory; otherwise a copied/equipped item could make a
-    -- spell-less summon look like a caster or leak into summon presets.
+    -- Only a real familiar can use its own inventory off the portrait bar.
+    -- Never scan copied gear or seed it into a clone preset.
     local partyOk, portrait = pcall(EEex_Sprite_GetPortraitIndex, sprite)
-    if not partyOk or type(portrait) ~= "number" or portrait == -1 then
-        return items
-    end
+    if not partyOk or type(portrait) ~= "number" then return items end
+    local familiar = portrait == -1
+    if familiar and not BfBot.Scan._IsFamiliar(sprite) then return items end
 
     local function _consider(resref, item, slot)
         if not resref or resref == "" then return end
@@ -590,13 +663,16 @@ function BfBot.Scan._BuildItemCatalog(sprite)
         if not hdrOk or not header then return end
         if (header.abilityCount or 0) == 0 then return end  -- passive-only
         local itemType = header.itemType or 0
-        -- Scrolls and wands remain explicitly deferred even when placed in a
-        -- quickitem slot; issue #21 covers potions and equipped activatables.
-        if itemType == BfBot.Scan._CAT_SCROLL
-            or itemType == BfBot.Scan._CAT_WAND then
-            return
-        end
-        for index = 0, header.abilityCount - 1 do
+        local scroll = itemType == BfBot.Scan._CAT_SCROLL
+        local direct = BfBot.Scan._IsScrollOrWand(itemType)
+        if direct and not BfBot.Scan._CanWearItem(sprite, header, resref) then return end
+        if familiar and slot >= 18 and slot <= 33 and not direct
+            and itemType ~= BfBot.Scan._CAT_POTION
+            and BfBot.Persist.GetPref("ItemUseMode") == "swap" then return end
+        -- Limit the walk BEFORE resolving any ability address. Write Magic
+        -- isn't a second power, including for labels and active-effect skips.
+        local powers = scroll and 1 or header.abilityCount
+        for index = 0, powers - 1 do
         local aOk, ability = pcall(BfBot.Scan._GetItemAbility, header, index)
         if not (aOk and ability) then goto nextAbility end
         local ptr = EEex_UDToPtr(ability)
@@ -606,14 +682,18 @@ function BfBot.Scan._BuildItemCatalog(sprite)
         end
         -- target byte (== ability.actionType; raw read verified in-game)
         local target = EEex_ReadU8(ptr + BfBot.Scan._ABIL_TARGET_OFF)
-        if target ~= 1 and target ~= 5 and target ~= 7 then goto nextAbility end
-        local key = BfBot.Scan._ItemKey(resref, index)
+        if target ~= 1 and target ~= 5 and target ~= 7
+            and not (direct and target == 4) then goto nextAbility end
+        -- Familiar presets have no kind field. Namespace even ability zero
+        -- so an enabled spell can never silently turn into an item.
+        local key = familiar and index == 0 and ("itm:" .. resref .. ":0")
+            or BfBot.Scan._ItemKey(resref, index)
         local chargeIndex = index < 3 and index or 0
         local count = EEex_ReadU16(EEex_UDToPtr(item)
             + BfBot.Scan._ITEM_COUNT_OFF + chargeIndex * 2)
         -- A zero maximum means at-will, not exhausted. Stackable potions
         -- still use their stack size, even if a mod leaves max charges zero.
-        if itemType ~= BfBot.Scan._CAT_POTION and EEex_ReadU16(ptr + 0x22) == 0 then
+        if not scroll and itemType ~= BfBot.Scan._CAT_POTION and EEex_ReadU16(ptr + 0x22) == 0 then
             count = 1
         end
         if items[key] then
@@ -624,7 +704,7 @@ function BfBot.Scan._BuildItemCatalog(sprite)
             goto nextAbility
         end
         local cOk, classResult = pcall(
-            BfBot.Class.Classify, resref, header, ability, "itm", key)
+            BfBot.Class.Classify, resref, header, ability, "itm", key, index)
         if not (cOk and classResult) then goto nextAbility end
         -- Supported powers stay discoverable for manual Add even when the
         -- classifier cannot recognize their effect graph. Seeding and automatic
@@ -641,7 +721,7 @@ function BfBot.Scan._BuildItemCatalog(sprite)
         local name = _tryStrref(header.identifiedName)
                      or _tryStrref(header.genericName)
                      or resref
-        if header.abilityCount > 1 then
+        if powers > 1 then
             local abilityName = _itemAbilityName(resref, index)
             name = name .. (abilityName and (" — " .. abilityName)
                 or (" [" .. (index + 1) .. "]"))
@@ -658,7 +738,8 @@ function BfBot.Scan._BuildItemCatalog(sprite)
             itemType = itemType,
             sources = count > 0 and { { slot = slot, count = count } } or {},
             itemEffects = _itemEffectSignatures(header, ability),
-            itemMultiAbility = header.abilityCount > 1 and 1 or 0,
+            itemMultiAbility = powers > 1 and 1 or 0,
+            itemPoint = target == 4,
             name = name,
             icon = icon,
             count = count,
@@ -873,9 +954,9 @@ function BfBot.Scan.GetCastableSpells(sprite)
     -- failure never breaks the spell scan.
     local itemsOk, itemCatalog = pcall(BfBot.Scan._BuildItemCatalog, sprite)
     if itemsOk and itemCatalog then
-        for r, entry in pairs(itemCatalog) do
-            if not spells[r] then
-                spells[r] = entry
+        for key, entry in pairs(itemCatalog) do
+            if not spells[key] then
+                spells[key] = entry
                 count = count + 1
             end
         end
@@ -914,11 +995,8 @@ function BfBot.Scan.ScanParty()
 end
 
 -- ============================================================
--- Allied-summon detection (issue #19, narrowed in #101)
--- Structural: alive + not-party + allied EA + conjured by the
--- party + has castable spells, swept from the leader's current
--- area. No hardcoded creature lists — works with any mod's
--- summons.
+-- Allied summons, clones and familiars (#19, #101, #124). Recipients
+-- need no spellbook. The Summons tabs show only potential casters.
 -- ============================================================
 
 -- Allied-summon sweep cache TTL in wall-clock ticks (ms).
@@ -934,7 +1012,7 @@ BfBot.Scan._SUMMON_CACHE_TTL = 2000
 ---   2. non-clone with a script name -> scriptname lowered. NEVER for clones:
 ---      PI and Simulacrum are both scriptname "COPY" (probe-verified), useless
 ---      as an identity — ownerless clones skip straight past this rule.
----   3. usable CRE resref -> "cre:<resref lowered>". Save-baked creatures come
+---   3. usable non-familiar CRE resref -> "cre:<resref lowered>". Save-baked creatures come
 ---      back "*"-prefixed ("*MOEN1", probe-verified) — treated as absent.
 ---   4. else -> "name:<name lowered>".
 function BfBot.Scan._SummonIdentity(desc)
@@ -944,10 +1022,13 @@ function BfBot.Scan._SummonIdentity(desc)
         return "clone:" .. desc.ownerName
     end
     if desc.kind ~= "clone" and type(desc.scriptName) == "string"
-            and desc.scriptName ~= "" then
+            and desc.scriptName ~= ""
+            and not (desc.isFamiliar and desc.scriptName:upper() == "NONE") then
         return desc.scriptName:lower()
     end
-    if type(desc.creResref) == "string" and desc.creResref ~= ""
+    -- A familiar can live across saves. Without a script name, prefer
+    -- the same fallback both before and after the engine bakes its CRE.
+    if not desc.isFamiliar and type(desc.creResref) == "string" and desc.creResref ~= ""
             and desc.creResref:sub(1, 1) ~= "*" then
         return "cre:" .. desc.creResref:lower()
     end
@@ -957,6 +1038,19 @@ end
 --- How far an owner chain is walked before it counts as unresolvable. A
 --- Simulacrum casting Planetar is one step; three covers any sane nesting.
 BfBot.Scan._OWNER_CHAIN_MAX = 3
+
+--- An AddFamiliar companion belongs to the party without a summoner link.
+--- Never expose copied inventory, even if a mod also gives a clone EA 3.
+function BfBot.Scan._IsFamiliar(sprite)
+    local ok, familiar = pcall(function()
+        if sprite.m_typeAI.m_EnemyAlly ~= 3 then return false end
+        local parent = sprite.m_nCopyParent
+        return (parent == nil or parent == -1)
+            and sprite.m_bInCopy ~= true and sprite.m_bInCopy ~= 1
+            and EEex_Sprite_GetPortraitIndex(sprite) == -1
+    end)
+    return ok and familiar
+end
 
 --- Where a non-party sprite came from: was it CONJURED, and by whom?
 --- Issue #101. The allied EA band alone is not a summon test — it also holds
@@ -1079,6 +1173,7 @@ function BfBot.Scan._OwnerChainReachesParty(ownerId)
         if not owner then return nil end
         local okPor, portrait = pcall(EEex_Sprite_GetPortraitIndex, owner)
         if okPor and portrait ~= -1 then return true end
+        if BfBot.Scan._IsFamiliar(owner) then return true end
         local origin = BfBot.Scan._ReadSummonOrigin(owner)
         if not origin then return false end
         id = origin.ownerId
@@ -1086,11 +1181,11 @@ function BfBot.Scan._OwnerChainReachesParty(ownerId)
     return nil
 end
 
---- Classify one sprite as an allied summon caster. Returns a summon-entry
+--- Classify one sprite as an allied summon caster or recipient. Returns a summon-entry
 --- table, or nil if any structural filter rejects it. Shared by the
 --- GetAlliedSummons area sweep and the late-join listener (Task 11).
---- Filters, cheap-first: alive -> not-party -> allied EA 2..30 -> conjured
---- by the party -> castable.
+--- Filters, cheap-first: alive -> not-party -> allied EA 2..30 -> familiar
+--- or conjured by the party -> castable (caster discovery only).
 --- (Probe: PI clone / Simulacrum / Planetar are all EA=4 ALLY; party EA=2 is
 --- excluded by the portrait filter, not by EA; neutral townsfolk are 128.
 --- The EA band also admits friendly quest NPCs and charmed creatures — the
@@ -1102,7 +1197,7 @@ end
 --- Entry shape:
 ---   { oid = number, sprite = CGameSprite, name = string,
 ---     kind = "clone"|"summon", identity = string,
----     ownerName = string|nil, cloneType = number|nil }
+---     ownerName = string|nil, cloneType = number|nil, isFamiliar = 1|nil }
 --- cloneType is derived stat 139 PUPPETMASTERTYPE: 2=Project Image,
 --- 3=Simulacrum (probe-verified), 1=Mislead (IESDP, untested).
 --- NOTE: `sprite` is for immediate build-time use by the CALLER only — never
@@ -1113,7 +1208,7 @@ end
 --- acting on an entry later must re-validate by re-classifying the freshly
 --- resolved sprite, not trust a stored entry (Task 7 queue builders rely on
 --- this contract).
-function BfBot.Scan.ClassifySummonSprite(sprite)
+function BfBot.Scan.ClassifySummonSprite(sprite, recipient)
     if not sprite then return nil end
 
     -- 1. Alive (0xFC0 = all dead-state bits)
@@ -1145,13 +1240,15 @@ function BfBot.Scan.ClassifySummonSprite(sprite)
     end
     if type(ea) ~= "number" or ea < 2 or ea > 30 then return nil end
 
-    -- 3b. Conjured BY THE PARTY (issue #101). Allied EA is not a summon
-    --     test: a friendly quest NPC like Vithal passes it with a full
-    --     spellbook, and so does a charmed enemy. The player cannot command
-    --     those anywhere else in the game, so BuffBot must not either —
-    --     only what a party member summoned or cloned belongs here. Cheap
-    --     field reads, so this runs BEFORE the spellbook scan below.
-    local origin, originWhy = BfBot.Scan._ReadSummonOrigin(sprite)
+    -- 3b. EA 3 is reserved for the party's familiars and companions.
+    -- EA 4 quest allies and charmed enemies still need the #101 links.
+    local familiar = ea == 3 and BfBot.Scan._IsFamiliar(sprite)
+    local origin, originWhy
+    if familiar then
+        origin = { kind = "summon" }
+    else
+        origin, originWhy = BfBot.Scan._ReadSummonOrigin(sprite)
+    end
     if not origin then
         if originWhy ~= "unknown" then return nil, "origin" end
         -- No linkage field readable at all: keep the pre-#101 permissive
@@ -1163,17 +1260,29 @@ function BfBot.Scan.ClassifySummonSprite(sprite)
         return nil, "origin"
     end
 
-    -- 4. Has castable spells (GetCastableSpells is sprite-generic; its cache
-    --    is keyed by m_id, so summon scans never collide with party scans)
-    local okCnt, count = pcall(function()
-        return select(2, BfBot.Scan.GetCastableSpells(sprite))
-    end)
-    if not okCnt then
-        BfBot._Warn("[Scan] ClassifySummonSprite: GetCastableSpells failed: "
-            .. tostring(count))
-        return nil
+    -- 4. Recipient discovery never pays for (or depends on) a book scan.
+    -- A familiar may have only utility innates or offensive powers. Only
+    -- create a caster tab when the Summons view can offer a usable buff.
+    if not recipient then
+        local ok, rows, count = pcall(BfBot.Scan.GetCastableSpells, sprite)
+        if not ok then
+            BfBot._Warn("[Scan] ClassifySummonSprite: GetCastableSpells failed: "
+                .. tostring(rows))
+            return nil
+        end
+        if type(count) ~= "number" or count <= 0 then return nil end
+        if familiar then
+            local found = false
+            for _, row in pairs(rows) do
+                if row.class and row.class.isBuff and row.requiresChoice ~= 1
+                        and (row.count or 0) > 0 then
+                    found = true
+                    break
+                end
+            end
+            if not found then return nil end
+        end
     end
-    if type(count) ~= "number" or count <= 0 then return nil end
 
     -- Passed all filters — build the entry.
     local okId, oid = pcall(function() return sprite.m_id end)
@@ -1233,8 +1342,10 @@ function BfBot.Scan.ClassifySummonSprite(sprite)
         sprite = sprite,  -- build-time use only — never cache across frames
         name = name,
         kind = kind,
+        isFamiliar = familiar and 1 or nil,
         identity = BfBot.Scan._SummonIdentity({
             kind = kind,
+            isFamiliar = familiar,
             scriptName = scriptName,
             creResref = creResref,
             ownerName = ownerName,
@@ -1245,28 +1356,36 @@ function BfBot.Scan.ClassifySummonSprite(sprite)
     }
 end
 
---- Every summon and clone the party conjured in the leader's current area.
+-- Never hold CGameSprite userdata in either area cache across frames.
+local function _summonRefs(entries)
+    local refs = {}
+    for index, entry in ipairs(entries) do
+        refs[index] = { kind = "summon", oid = entry.oid, name = entry.name }
+    end
+    return refs
+end
+
+--- Every allied summon, clone and familiar in the leader's current area.
+--- Pass true for recipients, including companions with no castable buffs.
 --- Returns an ARRAY of summon entries (empty when none). Cached for
 --- _SUMMON_CACHE_TTL ms; a cache HIT re-resolves every entry's sprite by
 --- oid+name via BfBot.Exec._ResolveCaster and drops entries that no longer
 --- resolve — so a returned `sprite` field is always live-this-call and the
 --- cache can never hand out freed userdata (issue-#38 discipline).
---- NOTE: the returned array AND its entry tables are cache-owned — treat
---- them as READ-ONLY; copy before mutating/sorting (Task 7/10 consumers).
 --- NOTE: entries reflect allegiance at sweep time — consumers acting later
 --- must re-validate EA / re-classify (see ClassifySummonSprite).
-function BfBot.Scan.GetAlliedSummons()
+function BfBot.Scan.GetAlliedSummons(recipient)
     local now = Infinity_GetClockTicks()
-    local cached = BfBot._cache.summons
+    local cacheKey = recipient and "summonRecipients" or "summons"
+    local cached = BfBot._cache[cacheKey]
     if cached and cached.list and (now - cached.at) < BfBot.Scan._SUMMON_CACHE_TTL
             and BfBot.Exec and BfBot.Exec._ResolveCaster then
         local live = {}
         for _, e in ipairs(cached.list) do
-            local sprite = BfBot.Exec._ResolveCaster({
-                kind = "summon", oid = e.oid, name = e.name })
-            if sprite then
-                e.sprite = sprite
-                live[#live + 1] = e
+            local sprite = BfBot.Exec._ResolveCaster(e)
+            if sprite and BfBot.Scan._InLeaderArea(sprite) then
+                local fresh = BfBot.Scan.ClassifySummonSprite(sprite, recipient)
+                if fresh then live[#live + 1] = fresh end
             else
                 -- Gone summon: its spellbook scan is dead weight now — evict
                 -- immediately instead of leaking KB-scale scan entries until
@@ -1274,7 +1393,7 @@ function BfBot.Scan.GetAlliedSummons()
                 BfBot._cache.scan[e.oid] = nil
             end
         end
-        cached.list = live
+        cached.list = _summonRefs(live)
         return live
     end
 
@@ -1297,8 +1416,10 @@ function BfBot.Scan.GetAlliedSummons()
                     return
                 end
                 local entry = BfBot.Scan.ClassifySummonSprite(
-                    EEex_GameObject_CastUserType(obj))
-                if entry then list[#list + 1] = entry end
+                    EEex_GameObject_CastUserType(obj), recipient)
+                if entry and BfBot.Scan._InLeaderArea(entry.sprite) then
+                    list[#list + 1] = entry
+                end
             end)
             if not okItem then
                 BfBot._Warn("[Scan] GetAlliedSummons: object " .. tostring(v)
@@ -1314,13 +1435,29 @@ function BfBot.Scan.GetAlliedSummons()
         return list
     end
 
-    BfBot._cache.summons = { at = now, list = list }
+    BfBot._cache[cacheKey] = { at = now, list = _summonRefs(list) }
     return list
+end
+
+--- Area wrappers compare unequal even for the same area. Never retain a
+--- pointer across calls, or treat two unloaded areas as a match.
+function BfBot.Scan._InLeaderArea(sprite)
+    local ok, same = pcall(function()
+        local leader = EEex_Sprite_GetInPortrait(0)
+        local here = leader and leader.m_pArea
+        local there = sprite.m_pArea
+        if not here or not there then return false end
+        local address = EEex_UDToPtr(here)
+        return address ~= 0 and address ~= nil and address == EEex_UDToPtr(there)
+    end)
+    if not ok then BfBot._Warn("[Scan] area read failed: " .. tostring(same)) end
+    return ok and same
 end
 
 --- Drop the allied-summon sweep cache (panel open, view switch, listeners).
 function BfBot.Scan.InvalidateSummons()
     BfBot._cache.summons = nil
+    BfBot._cache.summonRecipients = nil
 end
 
 --- Invalidate scan cache for one sprite.
@@ -1335,4 +1472,5 @@ end
 --- Invalidate all scan caches.
 function BfBot.Scan.InvalidateAll()
     BfBot._cache.scan = {}
+    BfBot.Scan.InvalidateSummons()
 end

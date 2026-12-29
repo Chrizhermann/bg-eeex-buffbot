@@ -136,6 +136,26 @@ function BfBot.Exec._SummonStillAllied(sprite)
     return BfBot.Exec._IsAlliedEA(ea)
 end
 
+--- Sprite IDs can be reused and a familiar can be put away without dying.
+--- Validate the current area, identity and origin again even for friendly EA
+--- changes (e.g. from FAMILIAR to an unlinked ALLY). Never scan its book.
+function BfBot.Exec._ResolveSummonRecipient(ref)
+    if not ref or ref.kind ~= "summon" or not ref.identity then
+        return nil, "no recipient ref"
+    end
+    local sprite = BfBot.Exec._ResolveCaster(ref)
+    if not sprite then return nil, "the summon is gone" end
+    if not BfBot.Exec._SummonStillAllied(sprite) then
+        return nil, "the summon is no longer allied"
+    end
+    local fresh = BfBot.Scan._InLeaderArea(sprite)
+        and BfBot.Scan.ClassifySummonSprite(sprite, true)
+    if not fresh or fresh.identity ~= ref.identity then
+        return nil, "the summon is gone"
+    end
+    return sprite
+end
+
 --- Resolve a caster record to a live, still-valid sprite for an exec step,
 --- or nil when the caster should be treated as gone. Shared by
 --- _ProcessCasterEntry, _Advance and the _SafetyTick gone-summon sweep so
@@ -148,18 +168,21 @@ end
 ---           + EA-band re-read — a summon turning hostile mid-run ends its
 ---           chain instead of receiving buffs (issue #19).
 function BfBot.Exec._ResolveCasterForStep(caster)
+    if caster.ref.kind == "summon" and caster.ref.identity then
+        local sprite, why = BfBot.Exec._ResolveSummonRecipient(caster.ref)
+        if not sprite then
+            BfBot.Exec._LogEntry("INFO", tostring(caster.name) .. ": " .. why)
+        end
+        return sprite
+    end
     local sprite = BfBot.Exec._ResolveCaster(caster.ref)
     if not sprite then return nil end
-    if caster.ref.kind == "party" then
-        if caster.name and BfBot._GetName(sprite) ~= caster.name then
-            return nil
-        end
-    else
-        if not BfBot.Exec._SummonStillAllied(sprite) then
-            BfBot.Exec._LogEntry("INFO",
-                tostring(caster.name) .. " no longer allied — treating as gone")
-            return nil
-        end
+    -- Raw caster refs (oid + name) predate identity-bearing queue refs.
+    if caster.ref.kind == "summon" and not BfBot.Exec._SummonStillAllied(sprite) then
+        return nil
+    end
+    if caster.name and BfBot._GetName(sprite) ~= caster.name then
+        return nil
     end
     return sprite
 end
@@ -630,18 +653,17 @@ function BfBot.Exec._ResolveTargets(target, casterSprite, casterSlot, isAoE)
         -- `targetObj` is the literal `EEex_Target("<key>")`. The store it
         -- reads is written at cast time, not here.
         local identity = BfBot.Exec._SummonTargetIdentity(target)
-        local okList, list = pcall(BfBot.Scan.GetAlliedSummons)
+        local okList, list = pcall(BfBot.Scan.GetAlliedSummons, true)
         if not okList or type(list) ~= "table" then
             return results, "summons unavailable"
         end
         for _, summon in ipairs(list) do
-            if summon.identity == identity then
+            if identity and summon.identity == identity then
                 table.insert(results, {
                     targetObj = string.format('EEex_Target("%s")',
                         BfBot.Exec.SUMMON_TARGET_KEY),
                     targetRef = { kind = "summon", oid = summon.oid,
-                                  name = summon.name },
-                    targetSprite = summon.sprite,
+                                  name = summon.name, identity = identity },
                     targetName = summon.name or identity,
                     targetIsSummon = true,
                 })
@@ -652,10 +674,11 @@ function BfBot.Exec._ResolveTargets(target, casterSprite, casterSlot, isAoE)
         -- the caller reports it as such rather than as an error.
         return results, "summon gone"
     elseif target == "self" then
+        -- "Myself" always uses the freshly resolved caster at execution.
+        -- In particular a familiar must never leave its sprite on a queue.
         table.insert(results, {
             targetObj = "Myself",
             targetSlot = casterSlot,
-            targetSprite = casterSprite,
             targetName = BfBot._GetName(casterSprite),
         })
     elseif type(target) == "number" and target >= 1 and target <= 6 then
@@ -677,7 +700,6 @@ function BfBot.Exec._ResolveTargets(target, casterSprite, casterSlot, isAoE)
             table.insert(results, {
                 targetObj = "Myself",
                 targetSlot = casterSlot,
-                targetSprite = casterSprite,
                 targetName = "party (AoE)",
             })
         else
@@ -914,6 +936,7 @@ function BfBot.Exec._BuildQueue(userQueue, qcMode)
                     resref = resref,
                     kind = kind,
                     itemResref = spellData.itemResref,
+                    itemType = spellData.itemType,
                     abilityIdx = spellData.abilityIdx,
                     itemEffects = spellData.itemEffects,
                     itemMultiAbility = spellData.itemMultiAbility,
@@ -934,7 +957,7 @@ function BfBot.Exec._BuildQueue(userQueue, qcMode)
                         and spellData.stateMarkersByResref or nil,
                     isAoE = isAoE,
                     cheat = isCheat,
-                    var = entry.var,
+                    var = kind == "spl" and entry.var or nil,
                     -- 5E Spellcasting: build-time marker that this spell is
                     -- cast through an upstream wrapper (read-only, shared).
                     -- The live wrapper is re-read from the fresh scan at
@@ -982,7 +1005,8 @@ function BfBot.Exec._CheckEntry(entry, casterSprite)
     BfBot.Scan.Invalidate(casterSprite)
     local spells = BfBot.Scan.GetCastableSpells(casterSprite)
     local spellData = spells and spells[entry.resref]
-    if not spellData or spellData.count <= 0 then
+    if not spellData or spellData.count <= 0
+            or (entry.kind or "spl") ~= (spellData.kind or "spl") then
         local why = "no slot"
         if spellData and spellData.d5 and BfBot.FiveE
             and BfBot.FiveE.UnavailableReason then
@@ -1005,18 +1029,17 @@ function BfBot.Exec._CheckEntry(entry, casterSprite)
         return false
     end
 
-    -- Target alive (skip for "Myself")
-    if entry.targetObj ~= "Myself" then
-        if not BfBot.Exec._IsAlive(entry.targetSprite) then
-            BfBot.Exec._LogEntry("SKIP", label .. " (target dead)")
-            BfBot.Exec._skipCount = BfBot.Exec._skipCount + 1
-            return false
-        end
+    -- Resolve before reading ANY field. A familiar may have been put away
+    -- between two attempts. Never retain its userdata for a later tick.
+    local targetSprite = entry.targetObj == "Myself" and casterSprite or entry.targetSprite
+    if entry.targetIsSummon then
+        targetSprite = BfBot.Exec._ResolveSummonRecipient(entry.targetRef)
     end
-
-    -- Buff already active check (always check the actual target sprite —
-    -- for AoE entries resolved via "all", targetSprite is already the caster)
-    local targetSprite = entry.targetSprite
+    if entry.targetObj ~= "Myself" and not BfBot.Exec._IsAlive(targetSprite) then
+        BfBot.Exec._LogEntry("SKIP", label .. " (target gone or dead)")
+        BfBot.Exec._skipCount = BfBot.Exec._skipCount + 1
+        return false
+    end
 
     -- Effect list check. Catalog entries always carry non-empty leafResrefs
     -- (see BfBotScn.lua); the fallback covers hand-built Exec.Start queues.
@@ -1063,7 +1086,8 @@ function BfBot.Exec._CheckEntry(entry, casterSprite)
     -- Items deliberately retain their legacy fast-negative + source-resref
     -- behavior. Their ability semantics differ from SPL delivery, and this
     -- issue's marker hardening is spell-only.
-    if entry.kind == "itm" and entry.splstates and #entry.splstates > 0 then
+    if entry.kind == "itm" and entry.itemType ~= 11 and entry.itemType ~= 35
+        and entry.splstates and #entry.splstates > 0 then
         splstatePositive = BfBot.Exec._HasAnySpellState(
             targetSprite, entry.splstates)
         if not splstatePositive then return true end
@@ -1353,12 +1377,47 @@ function BfBot.Exec._RecoverItemSwaps()
     end
 end
 
-function BfBot.Exec._QueueItem(key, caster, entry, row, sprite, advanceAction)
+-- On 2.7.3.0 an item can append a ForceSpell/ForceSpellPoint action
+-- *behind* an already queued callback. Let that insertion happen, then
+-- append our real advance behind the child cast and its projectile.
+function BfBot.Exec._AfterItemUse(key, token)
+    local caster = BfBot.Exec._casters[key]
+    if BfBot.Exec._state ~= "running" or not caster or caster.done
+        or not token or caster.advanceToken ~= token then return end
+    local sprite = BfBot.Exec._ResolveCasterForStep(caster)
+    if not sprite then return BfBot.Exec._FinishGoneCaster(caster) end
+    EEex_Action_QueueResponseStringOnAIBase("SmallWait(6)", sprite)
+    EEex_Action_QueueResponseStringOnAIBase(_advanceAction(key, caster), sprite)
+end
+
+function BfBot.Exec._QueueItem(key, caster, entry, row, sprite, advanceAction, recipient)
     if not row or row.kind ~= "itm" or row.itemSlot == nil then return false end
+    if entry.itemResref ~= row.itemResref or entry.abilityIdx ~= row.abilityIdx
+        or (entry.itemType and entry.itemType ~= row.itemType) then return false end
+    local direct = row.itemType == 11 or row.itemType == 35
+    if direct then
+        -- The fresh scan already checked identification, uses and eligibility.
+        -- Validate the exact power once more at the action boundary. A stale
+        -- or hand-built row must never turn into Write Magic.
+        local idx = row.abilityIdx
+        if not caster.advanceToken or (row.itemType == 11 and idx ~= 0) then return false end
+        local item = sprite.m_equipment.m_items:get(row.itemSlot)
+        if not item or item.pRes.resref:get() ~= row.itemResref
+            or BfBot._BAnd(item.m_flags, 1) == 0 then return false end
+        local h = EEex_Resource_Demand(row.itemResref, "ITM")
+        if not h or h.itemType ~= row.itemType or type(idx) ~= "number"
+            or idx < 0 or idx % 1 ~= 0 or idx >= h.abilityCount
+            or not BfBot.Scan._CanWearItem(sprite, h, row.itemResref) then return false end
+        local ability = BfBot.Scan._GetItemAbility(h, idx)
+        if not ability then return false end
+        local choice, blocked = BfBot.Class._ItemOpensChoice(h, ability)
+        if choice or blocked then return false end
+    end
     if BfBot.Persist.GetItemSwap(sprite) then return false end
     local slot = row.itemSlot
     local mode = BfBot.Persist.GetPref("ItemUseMode")
-    if mode == "swap" and slot >= 18 and slot <= 33 and row.itemType ~= 9 then
+    if mode == "swap" and slot >= 18 and slot <= 33 and row.itemType ~= 9 and not direct then
+        if caster.ref.kind ~= "party" then return false end
         local journal, reason = BfBot.Scan._PlanItemSwap(sprite, row)
         journal = BfBot.Persist._ValidateItemSwap(journal)
         if not journal then
@@ -1373,8 +1432,21 @@ function BfBot.Exec._QueueItem(key, caster, entry, row, sprite, advanceAction)
         _itemCallback(sprite, "_AfterItemEquip", caster.ref.slot, journal.token)
         return true
     end
-    EEex_Action_QueueResponseStringOnAIBase(string.format(
-        'UseItemSlotAbility(%s,%d,%d)', entry.targetObj, slot, row.abilityIdx), sprite)
+    local action
+    if direct and row.itemPoint then
+        local target = recipient or (entry.targetObj == "Myself" and sprite or entry.targetSprite)
+        if not target then return false end
+        action = string.format('UseItemPointSlot([%d.%d],%d,%d)',
+            target.m_pos.x, target.m_pos.y, slot, row.abilityIdx)
+    else
+        action = string.format('UseItemSlotAbility(%s,%d,%d)', entry.targetObj, slot, row.abilityIdx)
+    end
+    EEex_Action_QueueResponseStringOnAIBase(action, sprite)
+    if direct then
+        EEex_Action_QueueResponseStringOnAIBase("SmallWait(2)", sprite)
+        advanceAction = string.format('EEex_LuaAction("BfBot.Exec._AfterItemUse([[%s]],%d)")',
+            key, caster.advanceToken)
+    end
     EEex_Action_QueueResponseStringOnAIBase(advanceAction, sprite)
     BfBot.Exec._LogEntry("CAST", entry.casterName .. " -> " .. entry.spellName
         .. " (item) -> " .. entry.targetName)
@@ -1511,11 +1583,9 @@ function BfBot.Exec._ProcessCasterEntry(key, index)
     -- selected variant would need the wrapper's debit/refresh without its
     -- own cast (which opens upstream's picker) — unsupported, so skip
     -- rather than force-cast around the shared pool or a native slot.
-    -- A summon recipient through an item or the 5E wrapper is unmeasured
-    -- (#117). `UseItemSlotAbility` and upstream's wrapper were never tried
-    -- against `EEex_Target`, and the ordinary spell action jams on it, so
-    -- the honest answer is to refuse with a reason rather than to hope.
-    if entry.targetIsSummon and (entry.kind == "itm" or d5) then
+    -- Only scrolls and wands have been measured on non-party recipients.
+    if entry.targetIsSummon and (d5 or (entry.kind == "itm"
+        and entry.itemType ~= 11 and entry.itemType ~= 35)) then
         BfBot.Exec._LogEntry("SKIP", entry.casterName .. " -> "
             .. entry.spellName .. " -> " .. entry.targetName
             .. (entry.kind == "itm"
@@ -1592,6 +1662,13 @@ function BfBot.Exec._ProcessCasterEntry(key, index)
         -- "a summon recipient never gets SpellRES" is a function of the
         -- entry and can be checked without a game.
         local plan = BfBot.Exec._PlanCast(entry)
+        if plan.action == "item" then
+            if not BfBot.Exec._QueueItem(key, caster, entry, spellScan, sprite, advanceAction, recipient) then
+                BfBot.Exec._skipCount = BfBot.Exec._skipCount + 1
+                return BfBot.Exec._ProcessCasterEntry(key, index + 1)
+            end
+            return
+        end
         local castRes = plan.resref
         if plan.needsSlot
                 and not BfBot.Exec._ConsumeSpellSlot(sprite, plan.slotResref) then
@@ -1685,9 +1762,9 @@ function BfBot.Exec._PlanCast(entry)
     local isSummon = entry.targetIsSummon and true or false
 
     if isSummon and entry.kind == "itm" then
-        -- `UseItemSlotAbility` was never measured against `EEex_Target`, and
-        -- the ordinary spell action jams on it. A stated refusal beats a
-        -- hope.
+        if entry.itemType == 11 or entry.itemType == 35 then
+            return { action = "item", needsAim = true }
+        end
         return { refuse = "an item cannot be used on a summon" }
     end
     if isSummon and type(entry.d5) == "table" then
@@ -1736,11 +1813,8 @@ function BfBot.Exec._AimAtSummon(casterSprite, entry)
     if not casterSprite or not entry or not entry.targetRef then
         return nil, "no recipient ref"
     end
-    local sprite = BfBot.Exec._ResolveCaster(entry.targetRef)
-    if not sprite then return nil, "the summon is gone" end
-    if not BfBot.Exec._SummonStillAllied(sprite) then
-        return nil, "the summon is no longer allied"
-    end
+    local sprite, why = BfBot.Exec._ResolveSummonRecipient(entry.targetRef)
+    if not sprite then return nil, why end
     local ok, err = pcall(EEex_AIBase_SetStoredScriptingTarget, casterSprite,
         BfBot.Exec.SUMMON_TARGET_KEY, sprite)
     if not ok then

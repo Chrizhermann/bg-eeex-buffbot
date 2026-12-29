@@ -1128,17 +1128,29 @@ def test_release_changelog_records_final_automated_and_live_boundaries():
     # lines; `flat` is the same text with its line breaks collapsed.
     flat = " ".join(current_normalized.split())
 
-    assert current_release.startswith(
-        "v1.18.1 (2026-12-29) — Discover memorized-only innates and spells"
-    )
-    assert "m_memorizedspells" in flat
-    assert "p_sp1d" in flat
-    assert "p_sp2d" in flat
-    assert "automated: 2,227 offline tests" in flat
+    assert current_release.startswith("[1.19.0]")
+    assert "#123" in flat and "#124" in flat
+    assert "write magic" in flat and "learn spell" in flat
+    assert "2,308 offline tests" in flat
     assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in flat
     assert "all 31 phases passed and none failed" in flat
-    assert "exhausted (`count = 0`) retention" in flat
-    assert "full dusk npc mod install were not run live" in flat
+    assert "46 player-state fields" in flat
+    assert "unlinked ea 4 ally remained excluded" in flat
+    assert "third-party companion mods were not tested live" in flat
+
+    memorized_release = next(r for r in releases if r.startswith("v1.18.1 "))
+    memorized_flat = " ".join(memorized_release.casefold().split())
+    assert memorized_release.startswith(
+        "v1.18.1 (2026-12-29) — Discover memorized-only innates and spells"
+    )
+    assert "m_memorizedspells" in memorized_flat
+    assert "p_sp1d" in memorized_flat
+    assert "p_sp2d" in memorized_flat
+    assert "automated: 2,227 offline tests" in memorized_flat
+    assert "bg2:ee 2.7.3.0 lab with eeex 1.3.1" in memorized_flat
+    assert "all 31 phases passed and none failed" in memorized_flat
+    assert "exhausted (`count = 0`) retention" in memorized_flat
+    assert "full dusk npc mod install were not run live" in memorized_flat
 
     apz_release = " ".join(
         source.split("\n## v1.18.0 (2026-12-15)", 1)[1]
